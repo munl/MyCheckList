@@ -9,7 +9,6 @@ import com.mychecklist.support.TestcontainersConfig
 import com.mychecklist.support.signedIn
 import com.mychecklist.support.superAdmin
 import com.mychecklist.checklist.domain.MemberRole
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -55,14 +54,14 @@ import kotlin.test.assertTrue
  *  - a super admin can transfer on any list, audited as TRANSFER_OWNERSHIP with details
  *    `from=<old owner>, to=<new owner>`; the owner transferring isn't audited
  *  - at the same moment as another change (each tested with real row locks):
- *    two transfers -> the second gets 403 (its caller is no longer the owner);
+ *    two transfers -> the second gets 403 (its caller is no longer the owner), or 409 "Ownership
+ *    was just transferred. Try again." if it was a super admin's (not audited);
  *    the target leaves or is removed during a transfer -> the transfer gets 404;
  *    a transfer to someone who is leaving or being removed -> the leave or remove gets 409
  *    (the case PR #31's overlap tests couldn't reach)
  * Order when several apply: body (400), caller (404, 403), archived (409), then target (404, 400),
  * then the limit (409).
  */
-@Disabled("Waiting on #13")
 @SpringBootTest(properties = ["app.super-admin-emails=$SUPER_ADMIN_EMAIL"])
 @AutoConfigureMockMvc
 @Import(TestcontainersConfig::class, TestChecklists::class)
@@ -644,6 +643,32 @@ class TransferOwnershipTest @Autowired constructor(
         assertEquals(listOf(samId), owners(id))
         assertEquals("EDITOR", storedRole(id, owner))
         assertEquals("EDITOR", storedRole(id, alex))
+    }
+
+    @Test
+    fun `a super admin's transfer at the same moment as the owner's gets 409, and isn't audited`() {
+        val owner = signedIn("owner")
+        val id = checklists.createList(owner)
+        val sam = signedIn("Sam")
+        val alex = signedIn("Alex")
+        checklists.addMember(id, sam, MemberRole.EDITOR)
+        checklists.addMember(id, alex, MemberRole.EDITOR)
+        val ownerId = checklists.userId(owner)
+        val samId = checklists.userId(sam)
+        val alexId = checklists.userId(alex)
+
+        // The owner hands the list to Sam while a super admin hands it to Alex.
+        whileAnotherRequestRuns({ it.transferInProgress(id, ownerId, samId) }) {
+            transfer(id, superAdmin, alexId)
+        }.andExpect {
+            status { isConflict() }
+            jsonPath("$.detail") { value("Ownership was just transferred. Try again.") }
+        }
+
+        assertEquals(listOf(samId), owners(id))
+        assertEquals("EDITOR", storedRole(id, owner))
+        assertEquals("EDITOR", storedRole(id, alex))
+        assertTrue(auditRowsFor(id).isEmpty())
     }
 
     @Test

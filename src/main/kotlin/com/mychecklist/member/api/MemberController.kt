@@ -46,4 +46,12 @@ class MemberController(private val service: MemberService) {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     fun leave(@CurrentUser user: User, @PathVariable id: UUID) =
         service.leave(user, id)
+
+    /** Owner only. Hands the list to an active member at once; the old owner becomes an editor. */
+    @PostMapping("/transfer-ownership")
+    fun transferOwnership(
+        @CurrentUser user: User,
+        @PathVariable id: UUID,
+        @Valid @RequestBody body: TransferOwnershipRequest,
+    ): List<MemberResponse> = service.transferOwnership(user, id, body.userId!!)
 }

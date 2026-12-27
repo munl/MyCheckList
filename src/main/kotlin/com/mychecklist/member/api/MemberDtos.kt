@@ -12,6 +12,12 @@ data class ChangeRoleRequest(
     val role: MemberRole?,
 )
 
+/** The member to hand the list to. Missing, null or not a UUID is a 400. */
+data class TransferOwnershipRequest(
+    @field:NotNull
+    val userId: UUID?,
+)
+
 data class MemberResponse(
     val userId: UUID,
     /** Null when Google didn't send a name. */
