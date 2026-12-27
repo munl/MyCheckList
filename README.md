@@ -6,7 +6,7 @@ The backend for a shared checklist app. Users sign in with Google through Fireba
 
 **Progress, decisions and next steps:** [docs/PROGRESS.md](docs/PROGRESS.md)
 
-**Status:** Firebase auth, the permission layer and the checklists API are done. The Members API has started: removed members lose access and rejoin with their stars and streaks, members can be listed, the owner can change a member's role or remove a member, and members can leave a list (their assignments and pending reward requests are cleaned up). The schema includes repeating lists, stars, streaks and rewards; their APIs are next, after the rest of members and invitations.
+**Status:** Firebase auth, the permission layer, the checklists API and the members API are done: removed members lose access and rejoin with their stars and streaks, members can be listed, the owner can change a member's role, remove a member or transfer ownership, and members can leave a list (their assignments and pending reward requests are cleaned up). The schema includes repeating lists, stars, streaks and rewards; their APIs are next, after invitations.
 
 ---
 
@@ -75,8 +75,8 @@ The schema lives in [`src/main/resources/db/migration`](src/main/resources/db/mi
 
 ## One-time setup (macOS)
 
-1. **Docker Desktop:** install it, then go to *Settings → Kubernetes → Enable Kubernetes*.
-2. **JDK 21** (only needed to run the app outside Docker, e.g. from IntelliJ). Android Studio's bundled JBR 21 works, or you can run `brew install --cask temurin@21`.
+1. **Docker Desktop:** install it, then go to *Settings → Kubernetes → Enable Kubernetes*. In *Settings → Advanced*, choose **System** for the CLI tools and turn on **Allow the default Docker socket to be used**: without these, `docker` isn't on PATH and Testcontainers can't find Docker.
+2. **JDK 21**, for `./gradlew` (tests, `bootRun`) and running the app from IntelliJ: `brew install --cask temurin@21`. Android Studio's bundled JBR is now Java 25, which Gradle 8.14 can't run on.
 3. **Firebase:** the project is `mychecklist-e745d`, and it's already the default in config. In the [Firebase console](https://console.firebase.google.com), enable *Authentication → Sign-in method → Google*. To use another project, set `FIREBASE_PROJECT_ID` to its **Project ID** (from *Project settings*), not its project number or display name.
 
 The server doesn't need a Firebase service account. It checks each Firebase ID token against Google's public keys.
@@ -118,7 +118,7 @@ The report is at `build/reports/tests/test/index.html`. GitHub Actions also runs
 
 ## Working on a ticket
 
-Never commit straight to `main`. Make one branch per ticket pair (e.g. `12-13-transfer-ownership`), write the tests first, then open a PR and run `/review-pr` in Claude Code. It lists the risks in the PR, you choose fix / backlog / drop / discuss for each, and every risk ends as a resolved PR thread. Full steps: [docs/PROGRESS.md](docs/PROGRESS.md#how-we-work-on-a-ticket).
+Never commit straight to `main`. Make one branch per ticket pair (e.g. `12-13-transfer-ownership`), write the tests first, then the code (both on that branch), then open one PR and run `/review-pr` in Claude Code. It lists the risks in the PR, you choose fix / backlog / drop / discuss for each, and every risk ends as a resolved PR thread. Full steps: [docs/PROGRESS.md](docs/PROGRESS.md#how-we-work-on-a-ticket).
 
 ## Try the API
 
@@ -145,6 +145,7 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/admin/users   #
 | `PATCH /api/checklists/{id}/members/{userId}` | owner | `role`: `EDITOR` or `VIEWER`. Returns the updated member. The owner's role can't be changed (409) |
 | `DELETE /api/checklists/{id}/members/{userId}` | owner | Removes an editor or viewer (204). They're unassigned from unfinished items and their pending reward requests are refunded; they keep their stars if they rejoin. The owner can't be removed (409) |
 | `POST /api/checklists/{id}/leave` | editor, viewer | Leaves the list (204), archived lists too. The owner must transfer ownership first (409) |
+| `POST /api/checklists/{id}/transfer-ownership` | owner | `userId` of an editor or viewer, who becomes the owner at once; the old owner becomes an editor. Returns the members list. 409 if they already own 200 lists |
 
 Errors come back as [RFC 7807](https://www.rfc-editor.org/rfc/rfc7807) JSON (`status`, `title`, `detail`). If you aren't a member of a list, you get **404**, the same as for a list that doesn't exist. If your role is too low, you get **403**.
 
