@@ -81,4 +81,62 @@ interface ChecklistMemberRepository : JpaRepository<ChecklistMember, ChecklistMe
         @Param("checklistId") checklistId: UUID,
         @Param("userId") userId: UUID,
     ): Int
+
+    /** The list's active owner, or null if there's none (the list was deleted). */
+    fun findFirstByIdChecklistIdAndRoleAndRemovedAtIsNull(checklistId: UUID, role: MemberRole): ChecklistMember?
+
+    /**
+     * Locks the member rows of [userIds] on one list (`FOR UPDATE`, sorted by user id as the
+     * "Lock order" decision asks) and returns them as they are now, removed ones included.
+     * Read straight from the database, so it never returns an entity this transaction already
+     * holds. A user with no row is simply missing from the result.
+     */
+    @Query(
+        value = "SELECT user_id AS userId, role AS role, removed_at IS NOT NULL AS removed " +
+            "FROM checklist_members WHERE checklist_id = :checklistId AND user_id IN (:userIds) " +
+            "ORDER BY user_id FOR UPDATE",
+        nativeQuery = true,
+    )
+    fun lockMembers(
+        @Param("checklistId") checklistId: UUID,
+        @Param("userIds") userIds: Collection<UUID>,
+    ): List<LockedMember>
+
+    /**
+     * The first half of a transfer: the active owner [userId] becomes an EDITOR. Runs before
+     * [promoteToOwner], so the one-owner index never sees two owners. Returns 0 if they're no
+     * longer the active owner. Use `MemberService.transferOwnership`, not this directly.
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(
+        value = "UPDATE checklist_members SET role = 'EDITOR' " +
+            "WHERE checklist_id = :checklistId AND user_id = :userId AND removed_at IS NULL AND role = 'OWNER'",
+        nativeQuery = true,
+    )
+    fun demoteOwner(
+        @Param("checklistId") checklistId: UUID,
+        @Param("userId") userId: UUID,
+    ): Int
+
+    /**
+     * The second half of a transfer: the active editor or viewer [userId] becomes the OWNER.
+     * Returns 0 if they were removed or are already the owner. Use `MemberService.transferOwnership`.
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(
+        value = "UPDATE checklist_members SET role = 'OWNER' " +
+            "WHERE checklist_id = :checklistId AND user_id = :userId AND removed_at IS NULL AND role <> 'OWNER'",
+        nativeQuery = true,
+    )
+    fun promoteToOwner(
+        @Param("checklistId") checklistId: UUID,
+        @Param("userId") userId: UUID,
+    ): Int
+}
+
+/** One member row as [ChecklistMemberRepository.lockMembers] read it. */
+interface LockedMember {
+    val userId: UUID
+    val role: String
+    val removed: Boolean
 }

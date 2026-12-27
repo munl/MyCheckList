@@ -1,6 +1,7 @@
 package com.mychecklist.member
 
 import com.mychecklist.checklist.ChecklistAccessService
+import com.mychecklist.checklist.ChecklistService
 import com.mychecklist.checklist.data.ChecklistMemberRepository
 import com.mychecklist.checklist.data.ChecklistRepository
 import com.mychecklist.checklist.domain.ChecklistMember
@@ -25,6 +26,7 @@ import java.util.UUID
 
 private const val OWNER_CANT_BE_REMOVED = "The owner can't be removed. Transfer ownership instead."
 private const val OWNER_CANT_LEAVE = "The owner can't leave. Transfer ownership first."
+private const val ALREADY_OWNER = "They already own this list"
 
 @Service
 class MemberService(
@@ -125,6 +127,67 @@ class MemberService(
             ?: throw NotFoundException("Member not found")
         markRemoved(me, ownerMessage = OWNER_CANT_LEAVE)
         cleanUpAfterRemoval(checklistId, user.id!!, causedBy = user, refundReason = "Left the list")
+    }
+
+    /**
+     * Owners (and super admins) hand the list to an active editor or viewer (#13). At once, no
+     * accept step: the target becomes OWNER and the old owner EDITOR; nothing else on either row
+     * changes. Not on archived lists (409). Target not an active member -> 404; the target is
+     * already the owner -> 400; the target already owns [ChecklistService.MAX_OWNED_CHECKLISTS]
+     * lists -> 409. A super admin's transfer is audited as TRANSFER_OWNERSHIP.
+     *
+     * Both member rows are locked (sorted by user id) and checked again before anything changes,
+     * so a second transfer at the same moment finds its caller is no longer the owner (403), and
+     * a target who left in the meantime gives 404. Returns the members list as the caller now sees it.
+     */
+    @Transactional
+    fun transferOwnership(user: User, checklistId: UUID, targetUserId: UUID): List<MemberResponse> {
+        val granted = access.requireAccess(checklistId, user, MemberRole.OWNER)
+        val target = members.findByIdAndRemovedAtIsNull(ChecklistMemberId(checklistId, targetUserId))
+            ?: throw NotFoundException("Member not found")
+        if (target.role == MemberRole.OWNER) throw BadRequestException(ALREADY_OWNER)
+        val ownerId = if (granted.viaSuperAdmin) {
+            members.findFirstByIdChecklistIdAndRoleAndRemovedAtIsNull(checklistId, MemberRole.OWNER)?.id?.userId
+                ?: throw NotFoundException("Checklist not found")
+        } else {
+            user.id!!
+        }
+
+        // Lock both rows, then check them again as they are now: another request may have
+        // changed either one between the reads above and the lock.
+        val locked = members.lockMembers(checklistId, listOf(ownerId, targetUserId)).associateBy { it.userId }
+        val owner = locked[ownerId]
+        if (owner == null || owner.removed) {
+            // The list was deleted, or (for the owner themselves) they're no longer on it.
+            throw NotFoundException("Checklist not found")
+        }
+        if (owner.role != MemberRole.OWNER.name) {
+            // Ownership moved after we checked. The owner's own second transfer is now an
+            // editor's request; a super admin's was aimed at someone who no longer owns the list.
+            if (granted.viaSuperAdmin) throw ConflictException("Ownership was just transferred. Try again.")
+            throw ForbiddenException("This needs the owner role or higher")
+        }
+        val now = locked[targetUserId]
+        if (now == null || now.removed) throw NotFoundException("Member not found")
+        if (now.role == MemberRole.OWNER.name) throw BadRequestException(ALREADY_OWNER)
+
+        // Two transfers to the same person on different lists at once can take them one or two
+        // over the limit: accepted (2026-12-26).
+        if (members.countByIdUserIdAndRoleAndRemovedAtIsNull(targetUserId, MemberRole.OWNER) >= ChecklistService.MAX_OWNED_CHECKLISTS) {
+            throw ConflictException("They already own the maximum number of lists")
+        }
+
+        // Demote first, so the one-owner index never sees two owners. Both rows are locked and
+        // checked, so each update must change exactly one row.
+        check(members.demoteOwner(checklistId, ownerId) == 1) { "the locked owner row didn't change" }
+        check(members.promoteToOwner(checklistId, targetUserId) == 1) { "the locked target row didn't change" }
+        access.auditIfAdmin(granted, user, "TRANSFER_OWNERSHIP", "from=$ownerId, to=$targetUserId")
+
+        // The members this transaction read earlier still hold the old roles; drop them so the
+        // list below (and its "may I see emails" check) reads the rows as they are now.
+        entityManager.flush()
+        entityManager.clear()
+        return list(user, checklistId)
     }
 
     /**
