@@ -56,6 +56,7 @@ import kotlin.test.assertTrue
  *  - at the same moment as another change (each tested with real row locks):
  *    two transfers -> the second gets 403 (its caller is no longer the owner), or 409 "Ownership
  *    was just transferred. Try again." if it was a super admin's (not audited);
+ *    the target's role changes during a transfer -> they still become the only owner (#24);
  *    the target leaves or is removed during a transfer -> the transfer gets 404;
  *    a transfer to someone who is leaving or being removed -> the leave or remove gets 409
  *    (the case PR #31's overlap tests couldn't reach)
@@ -669,6 +670,28 @@ class TransferOwnershipTest @Autowired constructor(
         assertEquals("EDITOR", storedRole(id, owner))
         assertEquals("EDITOR", storedRole(id, alex))
         assertTrue(auditRowsFor(id).isEmpty())
+    }
+
+    /**
+     * #24: a role change and a transfer to the same person at the same moment must never leave
+     * the list with no owner. This is the order where the role change saves first; the other
+     * order (the transfer saves first, the role change gets 409) is in ChangeMemberRoleTest.
+     */
+    @Test
+    fun `if the target's role changes during the transfer, they still become the only owner`() {
+        val owner = signedIn("owner")
+        val id = checklists.createList(owner)
+        val ana = signedIn("Ana")
+        checklists.addMember(id, ana, MemberRole.EDITOR)
+        val anaId = checklists.userId(ana)
+
+        // The owner changes Ana to VIEWER on one phone while transferring to her on another.
+        whileAnotherRequestRuns({ it.setRole(id, anaId, "VIEWER") }) {
+            transfer(id, owner, anaId)
+        }.andExpect { status { isOk() } }
+
+        assertEquals(listOf(anaId), owners(id))
+        assertEquals("EDITOR", storedRole(id, owner))
     }
 
     @Test
