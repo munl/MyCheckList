@@ -11,6 +11,7 @@ import com.mychecklist.common.error.BadRequestException
 import com.mychecklist.common.error.ConflictException
 import com.mychecklist.common.error.ForbiddenException
 import com.mychecklist.common.error.NotFoundException
+import com.mychecklist.invitation.data.ChecklistInvitationRepository
 import com.mychecklist.item.data.ItemAssigneeRepository
 import com.mychecklist.member.api.MemberResponse
 import com.mychecklist.occurrence.data.OccurrenceItemAssigneeRepository
@@ -38,6 +39,8 @@ class MemberService(
     private val itemAssignees: ItemAssigneeRepository,
     private val dayItemAssignees: OccurrenceItemAssigneeRepository,
     private val redemptions: RewardRedemptionRepository,
+    // The repository, not InvitationService: accepting an invite will use this service.
+    private val invitations: ChecklistInvitationRepository,
 ) {
 
     /**
@@ -196,6 +199,8 @@ class MemberService(
      *  - they're unassigned from the template items, and from unfinished items on every OPEN day
      *    (finished items and closed days keep them: that's history)
      *  - their PENDING reward requests are cancelled and refunded, decided by [causedBy]
+     *  - pending invites to them for this list are revoked: an editor may have sent one without
+     *    knowing they were a member, and it would let them back in (#39)
      * Stars they already earned (today included), approved and rejected requests and their
      * member results are kept. Runs after [markRemoved], whose UPDATE holds their member row,
      * so a second removal of the same person waits and then gets 404 instead of running this twice.
@@ -204,6 +209,7 @@ class MemberService(
         itemAssignees.deleteForMember(checklistId, userId)
         dayItemAssignees.deleteUnfinishedOnOpenDays(checklistId, userId)
         redemptions.cancelPendingAndRefund(checklistId, userId, causedBy.id!!, refundReason)
+        invitations.revokePendingFor(checklistId, userId)
     }
 
     /** Sets `removed_at` on [member] with a targeted update; 409 with [ownerMessage] for the owner. */

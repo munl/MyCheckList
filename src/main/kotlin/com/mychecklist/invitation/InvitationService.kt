@@ -1,0 +1,119 @@
+package com.mychecklist.invitation
+
+import com.mychecklist.checklist.ChecklistAccess
+import com.mychecklist.checklist.ChecklistAccessService
+import com.mychecklist.checklist.data.ChecklistMemberRepository
+import com.mychecklist.checklist.domain.ChecklistMemberId
+import com.mychecklist.checklist.domain.MemberRole
+import com.mychecklist.common.error.BadRequestException
+import com.mychecklist.common.error.ConflictException
+import com.mychecklist.common.error.ForbiddenException
+import com.mychecklist.common.error.NotFoundException
+import com.mychecklist.invitation.api.InvitationResponse
+import com.mychecklist.invitation.data.ChecklistInvitationRepository
+import com.mychecklist.invitation.domain.ChecklistInvitation
+import com.mychecklist.user.data.UserRepository
+import com.mychecklist.user.domain.User
+import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Transactional
+import java.util.UUID
+
+@Service
+class InvitationService(
+    private val invitations: ChecklistInvitationRepository,
+    private val members: ChecklistMemberRepository,
+    private val users: UserRepository,
+    private val access: ChecklistAccessService,
+) {
+
+    /**
+     * Invites an email to a list (#39). Returns nothing, and what it does must never tell the
+     * caller something they can't already see:
+     *  - a super admin's email is saved like any other (their inbox just won't show it)
+     *  - an active member's email is a 409 for the owner and super admins, who see members'
+     *    emails anyway, but is saved like any other for an editor, who doesn't
+     * An invite that's already pending stays as it is; an editor who repeats it then sees it too.
+     * Never log the email.
+     */
+    @Transactional
+    fun send(user: User, checklistId: UUID, email: String, role: MemberRole) {
+        if (role == MemberRole.OWNER) throw BadRequestException("Ownership can only be moved by a transfer")
+        val granted = access.requireAccess(checklistId, user, MemberRole.EDITOR)
+        val seesAll = granted.seesAllInvitations
+        if (role == MemberRole.EDITOR && !seesAll) throw ForbiddenException("Only the owner can invite editors")
+
+        val invitee = email.lowercase()
+        if (seesAll && isActiveMember(checklistId, invitee)) throw ConflictException("They're already a member")
+
+        if (!invitations.hasPending(checklistId, invitee)) {
+            // Two invites at once can go one or two over the limit. That does no harm, so no lock.
+            if (invitations.countPending(checklistId) >= MAX_PENDING_INVITATIONS) {
+                throw ConflictException("This list has too many pending invitations")
+            }
+            invitations.markExpired(checklistId, invitee)
+            val id = UUID.randomUUID()
+            if (invitations.insertIfNonePending(id, checklistId, invitee, role.name, user.id!!) == 1) {
+                access.auditIfAdmin(granted, user, "INVITE_MEMBER", "invitationId=$id, role=$role")
+                return
+            }
+            // Someone else sent the same invite at this moment: ours is a repeat after all.
+        }
+        invitations.recordRepeat(checklistId, invitee, user.id!!)
+    }
+
+    /** Pending invitations, newest first. Editors see only the ones they sent or repeated. */
+    @Transactional(readOnly = true)
+    fun list(user: User, checklistId: UUID): List<InvitationResponse> {
+        val granted = access.requireAccess(checklistId, user, MemberRole.EDITOR, allowArchived = true)
+        val visible = visibleTo(granted, user)
+        val names = users.findAllById(visible.mapNotNull { it.invitedBy }.distinct()).associate { it.id!! to it.displayName }
+        return visible.map {
+            InvitationResponse(
+                id = it.id!!,
+                email = it.inviteeEmail,
+                role = it.role,
+                invitedBy = it.invitedBy,
+                invitedByName = names[it.invitedBy],
+                createdAt = it.createdAt,
+                expiresAt = it.expiresAt,
+            )
+        }
+    }
+
+    /**
+     * Revokes a pending invitation. One the caller can't see in [list] is a 404; one an editor
+     * only repeated is a 403, so they can't cancel someone else's invite.
+     */
+    @Transactional
+    fun revoke(user: User, checklistId: UUID, invitationId: UUID) {
+        val granted = access.requireAccess(checklistId, user, MemberRole.EDITOR)
+        val invitation = visibleTo(granted, user).find { it.id == invitationId }
+            ?: throw NotFoundException(INVITATION_NOT_FOUND)
+        if (!granted.seesAllInvitations && invitation.invitedBy != user.id) {
+            throw ForbiddenException("Only the owner or the person who sent this invitation can revoke it")
+        }
+        // Answered, revoked or expired since we read it.
+        if (invitations.revoke(invitationId) == 0) throw NotFoundException(INVITATION_NOT_FOUND)
+        access.auditIfAdmin(granted, user, "REVOKE_INVITATION", "invitationId=$invitationId, role=${invitation.role}")
+    }
+
+    /** At most about [MAX_PENDING_INVITATIONS] rows, so [revoke] can use it too. */
+    private fun visibleTo(granted: ChecklistAccess, user: User): List<ChecklistInvitation> {
+        val checklistId = granted.checklist.id!!
+        return if (granted.seesAllInvitations) invitations.findPending(checklistId)
+        else invitations.findPendingSentOrRepeatedBy(checklistId, user.id!!)
+    }
+
+    private val ChecklistAccess.seesAllInvitations: Boolean
+        get() = role == MemberRole.OWNER || viaSuperAdmin
+
+    private fun isActiveMember(checklistId: UUID, email: String): Boolean {
+        val userId = users.findByEmail(email)?.id ?: return false
+        return members.findByIdAndRemovedAtIsNull(ChecklistMemberId(checklistId, userId)) != null
+    }
+
+    companion object {
+        const val MAX_PENDING_INVITATIONS = 50
+        private const val INVITATION_NOT_FOUND = "Invitation not found"
+    }
+}

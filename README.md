@@ -6,7 +6,7 @@ The backend for a shared checklist app. Users sign in with Google through Fireba
 
 **Progress, decisions and next steps:** [docs/PROGRESS.md](docs/PROGRESS.md)
 
-**Status:** Firebase auth, the permission layer, the checklists API and the members API are done: removed members lose access and rejoin with their stars and streaks, members can be listed, the owner can change a member's role, remove a member or transfer ownership, and members can leave a list (their assignments and pending reward requests are cleaned up). The schema includes repeating lists, stars, streaks and rewards; their APIs are next, after invitations.
+**Status:** Firebase auth, the permission layer, the checklists API and the members API are done: removed members lose access and rejoin with their stars and streaks, members can be listed, the owner can change a member's role, remove a member or transfer ownership, and members can leave a list (their assignments and pending reward requests are cleaned up). The schema includes repeating lists, stars, streaks and rewards; their APIs come after invitations. Owners and editors can send, list and revoke invitations; the inbox (accept and decline) is next.
 
 ---
 
@@ -29,6 +29,7 @@ erDiagram
     checklists ||--o{ checklist_members : has
     checklists ||--o| checklist_schedules : "repeats via"
     checklists ||--o{ checklist_invitations : has
+    checklist_invitations ||--o{ checklist_invitation_repeats : "repeated by"
     checklists ||--o{ checklist_items : "template items"
     checklist_items ||--o{ item_assignees : "default assignees"
     checklists ||--o{ checklist_occurrences : "one per day/week due"
@@ -48,6 +49,7 @@ erDiagram
 | `checklist_schedules` | The repeat rule. No row = a one-time list. |
 | `checklist_members` | `OWNER` (exactly one), `EDITOR`, `VIEWER`, plus cached star balance and streaks. |
 | `checklist_invitations` | Invite inbox, matched by email. `PENDING → ACCEPTED / DECLINED / REVOKED / EXPIRED`. |
+| `checklist_invitation_repeats` | Who repeated an invite that was already pending, so it shows in their list too. |
 | `checklist_items`, `item_assignees` | The template: items in order, and their default assignees. |
 | `checklist_occurrences` | One per date the list is due. `OPEN` until midnight, then `CLOSED`. |
 | `occurrence_items`, `occurrence_item_assignees` | That day's copy of the items; `completed_at/by` record who ticked each one. |
@@ -146,6 +148,9 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/admin/users   #
 | `DELETE /api/checklists/{id}/members/{userId}` | owner | Removes an editor or viewer (204). They're unassigned from unfinished items and their pending reward requests are refunded; they keep their stars if they rejoin. The owner can't be removed (409) |
 | `POST /api/checklists/{id}/leave` | editor, viewer | Leaves the list (204), archived lists too. The owner must transfer ownership first (409) |
 | `POST /api/checklists/{id}/transfer-ownership` | owner | `userId` of an editor or viewer, who becomes the owner at once; the old owner becomes an editor. Returns the members list. 409 if they already own 200 lists |
+| `POST /api/checklists/{id}/invitations` | editor+ | `email`, `role`: `EDITOR` (only the owner can) or `VIEWER`. Always 204 with no body; an invite that's already pending stays as it is. 409 at 50 pending invites, or (owner only) if they're already a member |
+| `GET /api/checklists/{id}/invitations` | editor+ | Pending invites, newest first. Editors see only the ones they sent or repeated |
+| `DELETE /api/checklists/{id}/invitations/{invitationId}` | editor+ | Revokes a pending invite (204). Editors can revoke only the ones they sent (403) |
 
 Errors come back as [RFC 7807](https://www.rfc-editor.org/rfc/rfc7807) JSON (`status`, `title`, `detail`). If you aren't a member of a list, you get **404**, the same as for a list that doesn't exist. If your role is too low, you get **403**.
 
@@ -167,7 +172,10 @@ src/main/kotlin/com/mychecklist/
 │   └── data/        ChecklistRepository, ChecklistMemberRepository
 ├── member/          MemberService (list, add or restore, change role, remove, leave); uses checklist/'s member entity
 │   └── api/         MemberController, MemberDtos
-├── invitation/      domain/ ChecklistInvitation, InvitationStatus · data/
+├── invitation/      InvitationService (send, list, revoke)
+│   ├── api/         InvitationController, InvitationDtos
+│   ├── domain/      ChecklistInvitation, InvitationStatus
+│   └── data/        ChecklistInvitationRepository
 ├── item/            domain/ ChecklistItem, ItemAssignee (the template) · data/
 ├── schedule/        domain/ ChecklistSchedule, RepeatFrequency · data/
 ├── occurrence/      domain/ ChecklistOccurrence, OccurrenceItem, OccurrenceItemAssignee, OccurrenceMemberResult · data/
