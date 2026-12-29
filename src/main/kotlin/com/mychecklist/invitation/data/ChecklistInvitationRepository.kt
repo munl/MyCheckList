@@ -42,6 +42,28 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
         @Param("userId") userId: UUID,
     ): List<ChecklistInvitation>
 
+    /**
+     * What an editor's list shows, newest first: the pending invites they sent or repeated, and
+     * the ones someone else revoked in the last 30 days. Only their newest invite to each person
+     * counts, so an old revoked one never shows next to, or after, a newer one.
+     */
+    @Query(
+        value = "SELECT * FROM (" +
+            "  SELECT DISTINCT ON (i.invitee_email) i.* FROM checklist_invitations i " +
+            "  WHERE i.checklist_id = :checklistId AND (i.invited_by = :userId OR EXISTS (" +
+            "    SELECT 1 FROM checklist_invitation_repeats r WHERE r.invitation_id = i.id AND r.user_id = :userId)) " +
+            "  ORDER BY i.invitee_email, i.created_at DESC, i.id" +
+            ") newest " +
+            "WHERE (status = 'PENDING' AND expires_at > now()) " +
+            "OR (status = 'REVOKED' AND responded_at > now() - interval '30 days' AND revoked_by IS DISTINCT FROM :userId) " +
+            "ORDER BY created_at DESC, id",
+        nativeQuery = true,
+    )
+    fun findShownToEditor(
+        @Param("checklistId") checklistId: UUID,
+        @Param("userId") userId: UUID,
+    ): List<ChecklistInvitation>
+
     @Query(
         value = "SELECT count(*) FROM checklist_invitations " +
             "WHERE checklist_id = :checklistId AND status = 'PENDING' AND expires_at > now()",
@@ -81,12 +103,13 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
     /**
      * Saves a new invite, or returns 0 if there's already a pending one. Don't save the entity
      * instead: two at once would break the index, and Postgres's error (which gets logged)
-     * contains the email. The dates come from the column defaults.
+     * contains the email. The dates come from the column defaults. [invitedByRole] is null for a
+     * super admin.
      */
     @Modifying(flushAutomatically = true)
     @Query(
-        value = "INSERT INTO checklist_invitations (id, checklist_id, invitee_email, role, invited_by) " +
-            "VALUES (:id, :checklistId, :email, :role, :invitedBy) " +
+        value = "INSERT INTO checklist_invitations (id, checklist_id, invitee_email, role, invited_by, invited_by_role) " +
+            "VALUES (:id, :checklistId, :email, :role, :invitedBy, :invitedByRole) " +
             "ON CONFLICT (checklist_id, invitee_email) WHERE status = 'PENDING' DO NOTHING",
         nativeQuery = true,
     )
@@ -96,6 +119,7 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
         @Param("email") email: String,
         @Param("role") role: String,
         @Param("invitedBy") invitedBy: UUID,
+        @Param("invitedByRole") invitedByRole: String?,
     ): Int
 
     /** Shows a pending invite to [userId] too, because they repeated it or used to be its sender. */
@@ -111,25 +135,36 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
     @Modifying(flushAutomatically = true)
     @Query(
         value = "UPDATE checklist_invitations " +
-            "SET role = :role, invited_by = :invitedBy, expires_at = now() + interval '30 days' WHERE id = :id",
+            "SET role = :role, invited_by = :invitedBy, invited_by_role = :invitedByRole, " +
+            "expires_at = now() + interval '30 days' WHERE id = :id",
         nativeQuery = true,
     )
-    fun changeRole(@Param("id") id: UUID, @Param("role") role: String, @Param("invitedBy") invitedBy: UUID): Int
+    fun changeRole(
+        @Param("id") id: UUID,
+        @Param("role") role: String,
+        @Param("invitedBy") invitedBy: UUID,
+        @Param("invitedByRole") invitedByRole: String?,
+    ): Int
 
-    /** Revokes an invite locked with [lockPendingById]. */
+    /** Revokes an invite locked with [lockPendingById]. [role] is null for a super admin. */
     @Modifying(flushAutomatically = true)
     @Query(
-        value = "UPDATE checklist_invitations SET status = 'REVOKED', responded_at = now() " +
+        value = "UPDATE checklist_invitations SET status = 'REVOKED', responded_at = now(), " +
+            "revoked_by = :revokedBy, revoked_by_role = :role " +
             "WHERE id = :id AND status = 'PENDING' AND expires_at > now()",
         nativeQuery = true,
     )
-    fun revoke(@Param("id") id: UUID): Int
+    fun revoke(@Param("id") id: UUID, @Param("revokedBy") revokedBy: UUID, @Param("role") role: String?): Int
 
-    /** Revokes any pending invite to [userId]'s email for one list, when they leave or are removed. */
+    /**
+     * Revokes any pending invite to [userId]'s email for one list, when they leave or are removed.
+     * Leaves `revoked_by` empty: nobody chose to revoke it. Expired ones stay as they are, or
+     * editors would see them come back as revoked.
+     */
     @Modifying(flushAutomatically = true)
     @Query(
         value = "UPDATE checklist_invitations SET status = 'REVOKED', responded_at = now() " +
-            "WHERE checklist_id = :checklistId AND status = 'PENDING' " +
+            "WHERE checklist_id = :checklistId AND status = 'PENDING' AND expires_at > now() " +
             "AND invitee_email = (SELECT email FROM users WHERE id = :userId)",
         nativeQuery = true,
     )

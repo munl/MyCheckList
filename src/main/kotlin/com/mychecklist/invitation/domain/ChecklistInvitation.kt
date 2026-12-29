@@ -49,4 +49,18 @@ class ChecklistInvitation(
 
     @Column(name = "responded_at")
     var respondedAt: Instant? = null
+
+    /** The role [invitedBy] had on the list when they sent or last changed it. Null for a super admin. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "invited_by_role", length = 10)
+    var invitedByRole: MemberRole? = null
+
+    /** Null if it wasn't revoked, or was revoked because the invited person left or was removed. */
+    @Column(name = "revoked_by")
+    var revokedBy: UUID? = null
+
+    /** The role [revokedBy] had on the list at the time. Null for a super admin. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "revoked_by_role", length = 10)
+    var revokedByRole: MemberRole? = null
 }

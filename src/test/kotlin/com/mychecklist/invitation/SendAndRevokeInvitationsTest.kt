@@ -589,7 +589,7 @@ class SendAndRevokeInvitationsTest @Autowired constructor(
     }
 
     @Test
-    fun `an editor who only repeated an invite can't revoke it (403), and it goes when the sender revokes it`() {
+    fun `an editor who only repeated an invite can't revoke it (403), but its sender can`() {
         val owner = signedIn("owner")
         val id = checklists.createList(owner)
         val sender = member(id, "sender", MemberRole.EDITOR)
@@ -605,7 +605,7 @@ class SendAndRevokeInvitationsTest @Autowired constructor(
         assertEquals("PENDING", statusOf(invitation))
 
         revoke(id, sender, invitation).andExpect { status { isNoContent() } }
-        assertEquals(emptyList(), listedEmails(id, editor))
+        assertEquals("REVOKED", statusOf(invitation))
     }
 
     @Test

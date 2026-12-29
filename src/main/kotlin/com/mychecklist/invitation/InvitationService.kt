@@ -60,7 +60,7 @@ class InvitationService(
             }
             invitations.markExpired(checklistId, invitee)
             val id = UUID.randomUUID()
-            if (invitations.insertIfNonePending(id, checklistId, invitee, role.name, user.id!!) == 1) {
+            if (invitations.insertIfNonePending(id, checklistId, invitee, role.name, user.id!!, granted.role?.name) == 1) {
                 access.auditIfAdmin(granted, user, "INVITE_MEMBER", "invitationId=$id, role=$role")
                 return
             }
@@ -77,7 +77,7 @@ class InvitationService(
         val userId = user.id!!
         if (granted.seesAllInvitations && pending.role != role.name) {
             pending.invitedBy?.takeIf { it != userId }?.let { invitations.recordRepeat(pending.id, it) }
-            invitations.changeRole(pending.id, role.name, userId)
+            invitations.changeRole(pending.id, role.name, userId, granted.role?.name)
             access.auditIfAdmin(
                 granted, user, "CHANGE_INVITATION_ROLE", "invitationId=${pending.id}, from=${pending.role}, to=$role",
             )
@@ -86,19 +86,31 @@ class InvitationService(
         }
     }
 
-    /** Pending invitations, newest first. Editors see only the ones they sent or repeated. */
+    /**
+     * Newest first. The owner and super admins see every pending invitation. Editors see the ones
+     * they sent or repeated, and for 30 days also those someone else revoked, with who did it.
+     * A super admin is never named, except to super admins: nobody should learn who they are.
+     */
     @Transactional(readOnly = true)
     fun list(user: User, checklistId: UUID): List<InvitationResponse> {
         val granted = access.requireAccess(checklistId, user, MemberRole.EDITOR, allowArchived = true)
-        val visible = visibleTo(granted, user)
-        val names = users.findAllById(visible.mapNotNull { it.invitedBy }.distinct()).associate { it.id!! to it.displayName }
-        return visible.map {
+        val shown = if (granted.seesAllInvitations) invitations.findPending(checklistId)
+        else invitations.findShownToEditor(checklistId, user.id!!)
+        val people = users.findAllById(shown.flatMap { listOfNotNull(it.invitedBy, it.revokedBy) }.distinct())
+            .associateBy { it.id!! }
+        return shown.map {
+            // By their role when they sent it: today's could reveal who became, or was, a super admin.
+            val sender = people[it.invitedBy].takeIf { _ -> it.invitedByRole != null || user.isSuperAdmin }
             InvitationResponse(
                 id = it.id!!,
                 email = it.inviteeEmail,
                 role = it.role,
-                invitedBy = it.invitedBy,
-                invitedByName = names[it.invitedBy],
+                status = it.status,
+                invitedBy = sender?.id,
+                invitedByName = sender?.displayName,
+                // No role means a super admin or the clean-up revoked it: name nobody.
+                revokedByName = it.revokedByRole?.let { _ -> people[it.revokedBy]?.displayName },
+                revokedByRole = it.revokedByRole,
                 createdAt = it.createdAt,
                 expiresAt = it.expiresAt,
             )
@@ -106,25 +118,25 @@ class InvitationService(
     }
 
     /**
-     * Revokes a pending invitation. One the caller can't see in [list] is a 404; one an editor
+     * Revokes a pending invitation. One that isn't pending or that the caller can't see is a 404; one an editor
      * only repeated is a 403, so they can't cancel someone else's invite.
      */
     @Transactional
     fun revoke(user: User, checklistId: UUID, invitationId: UUID) {
         val granted = access.requireAccess(checklistId, user, MemberRole.EDITOR)
-        if (visibleTo(granted, user).none { it.id == invitationId }) throw NotFoundException(INVITATION_NOT_FOUND)
+        if (pendingVisibleTo(granted, user).none { it.id == invitationId }) throw NotFoundException(INVITATION_NOT_FOUND)
         // Lock it before checking who sent it: the owner may be taking it over at this moment
         // (see [sendAgain]). Null if it was answered, revoked or expired since we read it.
         val invitation = invitations.lockPendingById(invitationId) ?: throw NotFoundException(INVITATION_NOT_FOUND)
         if (!granted.seesAllInvitations && invitation.invitedBy != user.id) {
             throw ForbiddenException("Only the owner or the person who sent this invitation can revoke it")
         }
-        invitations.revoke(invitationId)
+        invitations.revoke(invitationId, user.id!!, granted.role?.name)
         access.auditIfAdmin(granted, user, "REVOKE_INVITATION", "invitationId=$invitationId, role=${invitation.role}")
     }
 
-    /** At most about [MAX_PENDING_INVITATIONS] rows, so [revoke] can use it too. */
-    private fun visibleTo(granted: ChecklistAccess, user: User): List<ChecklistInvitation> {
+    /** At most about [MAX_PENDING_INVITATIONS] rows. */
+    private fun pendingVisibleTo(granted: ChecklistAccess, user: User): List<ChecklistInvitation> {
         val checklistId = granted.checklist.id!!
         return if (granted.seesAllInvitations) invitations.findPending(checklistId)
         else invitations.findPendingSentOrRepeatedBy(checklistId, user.id!!)
