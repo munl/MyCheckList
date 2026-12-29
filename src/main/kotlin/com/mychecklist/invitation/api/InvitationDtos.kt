@@ -1,6 +1,7 @@
 package com.mychecklist.invitation.api
 
 import com.mychecklist.checklist.domain.MemberRole
+import com.mychecklist.invitation.domain.InvitationStatus
 import jakarta.validation.constraints.Email
 import jakarta.validation.constraints.NotBlank
 import jakarta.validation.constraints.NotNull
@@ -19,15 +20,21 @@ data class SendInvitationRequest(
     val role: MemberRole?,
 )
 
-/** A pending invitation, as the people who manage the list see it. */
+/** An invitation, as the people who manage the list see it. */
 data class InvitationResponse(
     val id: UUID,
     val email: String,
     val role: MemberRole,
-    /** Who sent it. Only they, the owner and super admins can revoke it. */
+    /** PENDING, or for editors also REVOKED. */
+    val status: InvitationStatus,
+    /** Who sent it. Only they, the owner and super admins can revoke it. Null if it was a super admin. */
     val invitedBy: UUID?,
-    /** Null when Google didn't send a name. */
+    /** Also null when Google didn't send a name. */
     val invitedByName: String?,
+    /** Null if a super admin revoked it, or the invited person left or was removed. */
+    val revokedByName: String?,
+    /** Their role when they revoked it. Null in the same cases as [revokedByName]. */
+    val revokedByRole: MemberRole?,
     val createdAt: Instant?,
     val expiresAt: Instant,
 )

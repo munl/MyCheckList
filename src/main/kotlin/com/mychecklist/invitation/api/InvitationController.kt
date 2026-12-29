@@ -26,7 +26,7 @@ class InvitationController(private val service: InvitationService) {
     fun send(@CurrentUser user: User, @PathVariable id: UUID, @Valid @RequestBody body: SendInvitationRequest) =
         service.send(user, id, body.email!!, body.role!!)
 
-    /** Pending invitations, newest first. Editors see only the ones they sent or repeated. */
+    /** Newest first. The owner sees all pending ones; editors their own, and who revoked them. */
     @GetMapping
     fun list(@CurrentUser user: User, @PathVariable id: UUID): List<InvitationResponse> =
         service.list(user, id)

@@ -131,7 +131,11 @@ CREATE TABLE checklist_invitations (
                     CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'REVOKED', 'EXPIRED')),
     created_at      timestamptz  NOT NULL DEFAULT now(),
     responded_at    timestamptz,
-    expires_at      timestamptz  NOT NULL DEFAULT now() + interval '30 days'
+    expires_at      timestamptz  NOT NULL DEFAULT now() + interval '30 days',
+    -- Who revoked it, and their role on the list then. Both empty when it was revoked because
+    -- the invited person left or was removed; only the role is empty for a super admin.
+    revoked_by      uuid         REFERENCES users (id) ON DELETE SET NULL,
+    revoked_by_role varchar(10)  CHECK (revoked_by_role IN ('OWNER', 'EDITOR'))
 );
 -- No duplicate pending invites for the same person on the same checklist.
 CREATE UNIQUE INDEX ux_invitations_one_pending
@@ -139,6 +143,8 @@ CREATE UNIQUE INDEX ux_invitations_one_pending
 -- The invite inbox query: "pending invites for my email".
 CREATE INDEX ix_invitations_inbox
     ON checklist_invitations (invitee_email) WHERE status = 'PENDING';
+-- An editor's view of a list's invites, which includes revoked ones.
+CREATE INDEX ix_invitations_checklist ON checklist_invitations (checklist_id);
 
 -- People who sent an invite that was already pending, or whose invite the owner changed. There's
 -- still only one invite, but it shows in their list too, so theirs doesn't look like it failed.
