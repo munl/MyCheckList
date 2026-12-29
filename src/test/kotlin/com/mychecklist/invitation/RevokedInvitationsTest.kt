@@ -183,6 +183,25 @@ class RevokedInvitationsTest @Autowired constructor(
     }
 
     @Test
+    fun `an invite that had already expired doesn't come back as revoked when the person leaves`() {
+        val owner = signedIn("owner")
+        val id = checklists.createList(owner)
+        val editor = member(id, "editor", MemberRole.EDITOR)
+        val samsEmail = newEmail("sam")
+        val sam = member(id, "Sam", MemberRole.VIEWER, email = samsEmail)
+        invite(id, editor, samsEmail)
+        jdbc.update(
+            "UPDATE checklist_invitations SET created_at = now() - interval '60 days', " +
+                "expires_at = now() - interval '30 days' WHERE id = ?",
+            pendingId(id, samsEmail),
+        )
+
+        mvc.post("/api/checklists/$id/leave") { with(sam) }.andExpect { status { isNoContent() } }
+
+        assertEquals(emptyList(), listed(id, editor))
+    }
+
+    @Test
     fun `when a super admin revokes it, nobody is named`() {
         val owner = signedIn("owner")
         val id = checklists.createList(owner)

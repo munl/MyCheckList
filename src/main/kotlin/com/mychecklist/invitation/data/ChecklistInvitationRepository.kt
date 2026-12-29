@@ -150,12 +150,13 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
 
     /**
      * Revokes any pending invite to [userId]'s email for one list, when they leave or are removed.
-     * Leaves `revoked_by` empty: nobody chose to revoke it.
+     * Leaves `revoked_by` empty: nobody chose to revoke it. Expired ones stay as they are, or
+     * editors would see them come back as revoked.
      */
     @Modifying(flushAutomatically = true)
     @Query(
         value = "UPDATE checklist_invitations SET status = 'REVOKED', responded_at = now() " +
-            "WHERE checklist_id = :checklistId AND status = 'PENDING' " +
+            "WHERE checklist_id = :checklistId AND status = 'PENDING' AND expires_at > now() " +
             "AND invitee_email = (SELECT email FROM users WHERE id = :userId)",
         nativeQuery = true,
     )
