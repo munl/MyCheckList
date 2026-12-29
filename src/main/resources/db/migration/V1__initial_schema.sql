@@ -140,6 +140,15 @@ CREATE UNIQUE INDEX ux_invitations_one_pending
 CREATE INDEX ix_invitations_inbox
     ON checklist_invitations (invitee_email) WHERE status = 'PENDING';
 
+-- People who sent an invite that was already pending, or whose invite the owner changed. There's
+-- still only one invite, but it shows in their list too, so theirs doesn't look like it failed.
+CREATE TABLE checklist_invitation_repeats (
+    invitation_id uuid        NOT NULL REFERENCES checklist_invitations (id) ON DELETE CASCADE,
+    user_id       uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (invitation_id, user_id)
+);
+
 -- ===========================================================================
 -- TEMPLATE: what the list contains. Edits here apply to the NEXT occurrence;
 -- an occurrence that already exists keeps its own copy.
