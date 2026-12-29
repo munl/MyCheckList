@@ -44,10 +44,14 @@ import kotlin.test.assertTrue
  *  - inviting a super admin's email looks like any other invite: saved and shown as pending
  *  - inviting an active member: 409 for the owner and super admins, who can see members' emails
  *    anyway; for an editor it looks like any other invite, so they can't find out whose email it is
- *  - a repeat of a pending invite is ignored (204); an expired one is replaced
+ *  - a repeat of a pending invite adds no second one (204), but an editor who repeats someone
+ *    else's then sees that invite in their list, so theirs doesn't look like it failed
+ *  - an expired invite is replaced by a new one
  *  - at most 50 pending invites per list (409)
- *  - `GET .../invitations`: the owner and super admins see all pending invites, editors their own
- *  - `DELETE .../invitations/{invitationId}` -> 204; what the caller can't see is 404
+ *  - `GET .../invitations`: the owner and super admins see all pending invites, editors the ones they
+ *    sent or repeated
+ *  - `DELETE .../invitations/{invitationId}` -> 204; what the caller can't see is 404. An editor who
+ *    only repeated an invite can see it but not revoke it (403)
  *  - leaving or being removed revokes that person's pending invites to that list
  *  - archived lists: listing only (409 for the rest)
  *  - a super admin's changes are audited, without the email
@@ -447,6 +451,34 @@ class SendAndRevokeInvitationsTest @Autowired constructor(
     }
 
     @Test
+    fun `an editor who repeats someone else's invite sees that same invite, not a second one`() {
+        val owner = signedIn("Olive")
+        val id = checklists.createList(owner)
+        val editor = member(id, "editor", MemberRole.EDITOR)
+        val otherEditor = member(id, "other", MemberRole.EDITOR)
+        val email = newEmail()
+        val invitation = invited(id, owner, email, "EDITOR")
+        assertEquals(emptyList(), listedEmails(id, editor))
+
+        // Twice, as a double tap would.
+        repeat(2) { invite(id, editor, email, "VIEWER").andExpect { status { isNoContent() } } }
+
+        // The invite as it really is: the owner's, with the role the owner chose.
+        invitations(id, editor).andExpect {
+            status { isOk() }
+            jsonPath("$.length()") { value(1) }
+            jsonPath("$[0].id") { value(invitation.toString()) }
+            jsonPath("$[0].email") { value(email) }
+            jsonPath("$[0].role") { value("EDITOR") }
+            jsonPath("$[0].invitedBy") { value(checklists.userId(owner).toString()) }
+            jsonPath("$[0].invitedByName") { value("Olive") }
+        }
+        assertEquals(listOf(email), listedEmails(id, owner))
+        assertEquals(emptyList(), listedEmails(id, otherEditor))
+        assertEquals(1, invitationCount(id))
+    }
+
+    @Test
     fun `invites to another list aren't shown`() {
         val owner = signedIn("owner")
         val id = checklists.createList(owner)
@@ -489,6 +521,26 @@ class SendAndRevokeInvitationsTest @Autowired constructor(
 
         assertEquals("REVOKED", statusOf(mine))
         assertEquals("PENDING", statusOf(owners))
+    }
+
+    @Test
+    fun `an editor who only repeated an invite can't revoke it (403), and it goes when the sender revokes it`() {
+        val owner = signedIn("owner")
+        val id = checklists.createList(owner)
+        val sender = member(id, "sender", MemberRole.EDITOR)
+        val editor = member(id, "editor", MemberRole.EDITOR)
+        val email = newEmail()
+        val invitation = invited(id, sender, email)
+        invite(id, editor, email).andExpect { status { isNoContent() } }
+
+        revoke(id, editor, invitation).andExpect {
+            status { isForbidden() }
+            jsonPath("$.detail") { value("Only the owner or the person who sent this invitation can revoke it") }
+        }
+        assertEquals("PENDING", statusOf(invitation))
+
+        revoke(id, sender, invitation).andExpect { status { isNoContent() } }
+        assertEquals(emptyList(), listedEmails(id, editor))
     }
 
     @Test
