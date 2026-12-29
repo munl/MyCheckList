@@ -112,13 +112,14 @@ class InvitationService(
     @Transactional
     fun revoke(user: User, checklistId: UUID, invitationId: UUID) {
         val granted = access.requireAccess(checklistId, user, MemberRole.EDITOR)
-        val invitation = visibleTo(granted, user).find { it.id == invitationId }
-            ?: throw NotFoundException(INVITATION_NOT_FOUND)
+        if (visibleTo(granted, user).none { it.id == invitationId }) throw NotFoundException(INVITATION_NOT_FOUND)
+        // Lock it before checking who sent it: the owner may be taking it over at this moment
+        // (see [sendAgain]). Null if it was answered, revoked or expired since we read it.
+        val invitation = invitations.lockPendingById(invitationId) ?: throw NotFoundException(INVITATION_NOT_FOUND)
         if (!granted.seesAllInvitations && invitation.invitedBy != user.id) {
             throw ForbiddenException("Only the owner or the person who sent this invitation can revoke it")
         }
-        // Answered, revoked or expired since we read it.
-        if (invitations.revoke(invitationId) == 0) throw NotFoundException(INVITATION_NOT_FOUND)
+        invitations.revoke(invitationId)
         access.auditIfAdmin(granted, user, "REVOKE_INVITATION", "invitationId=$invitationId, role=${invitation.role}")
     }
 

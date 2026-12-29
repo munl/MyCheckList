@@ -806,4 +806,34 @@ class SendAndRevokeInvitationsTest @Autowired constructor(
         assertEquals(checklists.userId(sender), new["invited_by"])
         assertEquals(listOf(email), listedEmails(id, sender))
     }
+
+    @Test
+    fun `an editor's revoke while the owner is changing that invite gets 403, and the invite stays`() {
+        val owner = signedIn("owner")
+        val id = checklists.createList(owner)
+        val editor = member(id, "editor", MemberRole.EDITOR)
+        val email = newEmail()
+        val invitation = invited(id, editor, email, "VIEWER")
+        val ownerId = checklists.userId(owner)
+        val editorId = checklists.userId(editor)
+
+        // The same writes as the owner inviting them again as an editor.
+        whileAnotherRequestRuns({ other ->
+            other.prepareStatement("INSERT INTO checklist_invitation_repeats (invitation_id, user_id) VALUES (?, ?)").use {
+                it.setObject(1, invitation); it.setObject(2, editorId); it.executeUpdate()
+            }
+            other.prepareStatement("UPDATE checklist_invitations SET role = 'EDITOR', invited_by = ? WHERE id = ?").use {
+                it.setObject(1, ownerId); it.setObject(2, invitation); it.executeUpdate()
+            }
+        }) {
+            revoke(id, editor, invitation)
+        }.andExpect {
+            status { isForbidden() }
+            jsonPath("$.detail") { value("Only the owner or the person who sent this invitation can revoke it") }
+        }
+
+        val row = rows(id, email).single()
+        assertEquals("PENDING", row["status"])
+        assertEquals("EDITOR", row["role"])
+    }
 }

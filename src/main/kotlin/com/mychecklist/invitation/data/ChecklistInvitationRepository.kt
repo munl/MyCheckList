@@ -61,6 +61,14 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
     )
     fun lockPending(@Param("checklistId") checklistId: UUID, @Param("email") email: String): LockedInvitation?
 
+    /** Like [lockPending], for one invite. */
+    @Query(
+        value = "SELECT id AS id, role AS role, invited_by AS invitedBy FROM checklist_invitations " +
+            "WHERE id = :id AND status = 'PENDING' AND expires_at > now() FOR UPDATE",
+        nativeQuery = true,
+    )
+    fun lockPendingById(@Param("id") id: UUID): LockedInvitation?
+
     /** Marks an invite that's past its date EXPIRED, so the one-pending index lets a new one in. */
     @Modifying(flushAutomatically = true)
     @Query(
@@ -108,7 +116,7 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
     )
     fun changeRole(@Param("id") id: UUID, @Param("role") role: String, @Param("invitedBy") invitedBy: UUID): Int
 
-    /** Returns 0 if it was answered, revoked or expired since it was read. */
+    /** Revokes an invite locked with [lockPendingById]. */
     @Modifying(flushAutomatically = true)
     @Query(
         value = "UPDATE checklist_invitations SET status = 'REVOKED', responded_at = now() " +
@@ -128,7 +136,7 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
     fun revokePendingFor(@Param("checklistId") checklistId: UUID, @Param("userId") userId: UUID): Int
 }
 
-/** One pending invite as [ChecklistInvitationRepository.lockPending] read it. */
+/** One pending invite as [ChecklistInvitationRepository.lockPending] or `lockPendingById` read it. */
 interface LockedInvitation {
     val id: UUID
     val role: String
