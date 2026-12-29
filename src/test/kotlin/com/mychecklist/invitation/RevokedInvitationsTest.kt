@@ -349,4 +349,35 @@ class RevokedInvitationsTest @Autowired constructor(
         assertEquals(checklists.userId(superAdmin).toString(), seenByAdmin["invitedBy"])
         assertEquals("boss", seenByAdmin["invitedByName"])
     }
+
+    /** Changes someone's role as if the super admin setting changed; their next request sets it again. */
+    private fun setPlatformRole(who: RequestPostProcessor, role: String) {
+        val updated = jdbc.update("UPDATE users SET platform_role = ? WHERE id = ?", role, checklists.userId(who))
+        check(updated == 1) { "expected one user to change, got $updated" }
+    }
+
+    @Test
+    fun `an invite sent by a super admin still doesn't name them once they stop being one`() {
+        val owner = signedIn("owner")
+        val id = checklists.createList(owner)
+        invite(id, superAdmin, newEmail())
+
+        setPlatformRole(superAdmin, "USER")
+
+        val seen = listed(id, owner).single()
+        assertField(null, seen, "invitedBy")
+        assertField(null, seen, "invitedByName")
+    }
+
+    @Test
+    fun `an invite sent by an editor still names them if they become a super admin later`() {
+        val owner = signedIn("owner")
+        val id = checklists.createList(owner)
+        val editor = member(id, "Eddie", MemberRole.EDITOR)
+        invite(id, editor, newEmail())
+
+        setPlatformRole(editor, "SUPER_ADMIN")
+
+        assertEquals("Eddie", listed(id, owner).single()["invitedByName"])
+    }
 }

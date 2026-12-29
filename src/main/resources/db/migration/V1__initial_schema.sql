@@ -126,6 +126,8 @@ CREATE TABLE checklist_invitations (
     invitee_email   varchar(320) NOT NULL CHECK (invitee_email = lower(invitee_email)),
     invitee_user_id uuid         REFERENCES users (id) ON DELETE SET NULL,
     invited_by      uuid         REFERENCES users (id) ON DELETE SET NULL,
+    -- Their role on the list when they sent it. Empty for a super admin, who is never named.
+    invited_by_role varchar(10)  CHECK (invited_by_role IN ('OWNER', 'EDITOR')),
     role            varchar(10)  NOT NULL CHECK (role IN ('EDITOR', 'VIEWER')),
     status          varchar(10)  NOT NULL DEFAULT 'PENDING'
                     CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'REVOKED', 'EXPIRED')),

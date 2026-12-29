@@ -103,12 +103,13 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
     /**
      * Saves a new invite, or returns 0 if there's already a pending one. Don't save the entity
      * instead: two at once would break the index, and Postgres's error (which gets logged)
-     * contains the email. The dates come from the column defaults.
+     * contains the email. The dates come from the column defaults. [invitedByRole] is null for a
+     * super admin.
      */
     @Modifying(flushAutomatically = true)
     @Query(
-        value = "INSERT INTO checklist_invitations (id, checklist_id, invitee_email, role, invited_by) " +
-            "VALUES (:id, :checklistId, :email, :role, :invitedBy) " +
+        value = "INSERT INTO checklist_invitations (id, checklist_id, invitee_email, role, invited_by, invited_by_role) " +
+            "VALUES (:id, :checklistId, :email, :role, :invitedBy, :invitedByRole) " +
             "ON CONFLICT (checklist_id, invitee_email) WHERE status = 'PENDING' DO NOTHING",
         nativeQuery = true,
     )
@@ -118,6 +119,7 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
         @Param("email") email: String,
         @Param("role") role: String,
         @Param("invitedBy") invitedBy: UUID,
+        @Param("invitedByRole") invitedByRole: String?,
     ): Int
 
     /** Shows a pending invite to [userId] too, because they repeated it or used to be its sender. */
@@ -133,10 +135,16 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
     @Modifying(flushAutomatically = true)
     @Query(
         value = "UPDATE checklist_invitations " +
-            "SET role = :role, invited_by = :invitedBy, expires_at = now() + interval '30 days' WHERE id = :id",
+            "SET role = :role, invited_by = :invitedBy, invited_by_role = :invitedByRole, " +
+            "expires_at = now() + interval '30 days' WHERE id = :id",
         nativeQuery = true,
     )
-    fun changeRole(@Param("id") id: UUID, @Param("role") role: String, @Param("invitedBy") invitedBy: UUID): Int
+    fun changeRole(
+        @Param("id") id: UUID,
+        @Param("role") role: String,
+        @Param("invitedBy") invitedBy: UUID,
+        @Param("invitedByRole") invitedByRole: String?,
+    ): Int
 
     /** Revokes an invite locked with [lockPendingById]. [role] is null for a super admin. */
     @Modifying(flushAutomatically = true)

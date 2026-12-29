@@ -60,7 +60,7 @@ class InvitationService(
             }
             invitations.markExpired(checklistId, invitee)
             val id = UUID.randomUUID()
-            if (invitations.insertIfNonePending(id, checklistId, invitee, role.name, user.id!!) == 1) {
+            if (invitations.insertIfNonePending(id, checklistId, invitee, role.name, user.id!!, granted.role?.name) == 1) {
                 access.auditIfAdmin(granted, user, "INVITE_MEMBER", "invitationId=$id, role=$role")
                 return
             }
@@ -77,7 +77,7 @@ class InvitationService(
         val userId = user.id!!
         if (granted.seesAllInvitations && pending.role != role.name) {
             pending.invitedBy?.takeIf { it != userId }?.let { invitations.recordRepeat(pending.id, it) }
-            invitations.changeRole(pending.id, role.name, userId)
+            invitations.changeRole(pending.id, role.name, userId, granted.role?.name)
             access.auditIfAdmin(
                 granted, user, "CHANGE_INVITATION_ROLE", "invitationId=${pending.id}, from=${pending.role}, to=$role",
             )
@@ -99,7 +99,8 @@ class InvitationService(
         val people = users.findAllById(shown.flatMap { listOfNotNull(it.invitedBy, it.revokedBy) }.distinct())
             .associateBy { it.id!! }
         return shown.map {
-            val sender = people[it.invitedBy]?.takeIf { sender -> user.isSuperAdmin || !sender.isSuperAdmin }
+            // By their role when they sent it: today's could reveal who became, or was, a super admin.
+            val sender = people[it.invitedBy].takeIf { _ -> it.invitedByRole != null || user.isSuperAdmin }
             InvitationResponse(
                 id = it.id!!,
                 email = it.inviteeEmail,
