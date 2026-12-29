@@ -148,7 +148,7 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/admin/users   #
 | `DELETE /api/checklists/{id}/members/{userId}` | owner | Removes an editor or viewer (204). They're unassigned from unfinished items and their pending reward requests are refunded; they keep their stars if they rejoin. The owner can't be removed (409) |
 | `POST /api/checklists/{id}/leave` | editor, viewer | Leaves the list (204), archived lists too. The owner must transfer ownership first (409) |
 | `POST /api/checklists/{id}/transfer-ownership` | owner | `userId` of an editor or viewer, who becomes the owner at once; the old owner becomes an editor. Returns the members list. 409 if they already own 200 lists |
-| `POST /api/checklists/{id}/invitations` | editor+ | `email`, `role`: `EDITOR` (only the owner can) or `VIEWER`. Always 204 with no body; an invite that's already pending stays as it is. 409 at 50 pending invites, or (owner only) if they're already a member |
+| `POST /api/checklists/{id}/invitations` | editor+ | `email`, `role`: `EDITOR` (only the owner can) or `VIEWER`. Always 204 with no body. If they already have a pending invite, the owner can change its role this way; an editor's repeat changes nothing. 409 at 50 pending invites, or (owner only) if they're already a member |
 | `GET /api/checklists/{id}/invitations` | editor+ | Pending invites, newest first. Editors see only the ones they sent or repeated |
 | `DELETE /api/checklists/{id}/invitations/{invitationId}` | editor+ | Revokes a pending invite (204). Editors can revoke only the ones they sent (403) |
 

@@ -49,12 +49,17 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
     )
     fun countPending(@Param("checklistId") checklistId: UUID): Long
 
+    /**
+     * Locks the pending invite to [email] (`FOR UPDATE`) and returns it as it is now, or null if
+     * there's none. If another request is revoking or changing it, this waits and sees the result.
+     */
     @Query(
-        value = "SELECT EXISTS (SELECT 1 FROM checklist_invitations " +
-            "WHERE checklist_id = :checklistId AND invitee_email = :email AND status = 'PENDING' AND expires_at > now())",
+        value = "SELECT id AS id, role AS role, invited_by AS invitedBy FROM checklist_invitations " +
+            "WHERE checklist_id = :checklistId AND invitee_email = :email AND status = 'PENDING' AND expires_at > now() " +
+            "FOR UPDATE",
         nativeQuery = true,
     )
-    fun hasPending(@Param("checklistId") checklistId: UUID, @Param("email") email: String): Boolean
+    fun lockPending(@Param("checklistId") checklistId: UUID, @Param("email") email: String): LockedInvitation?
 
     /** Marks an invite that's past its date EXPIRED, so the one-pending index lets a new one in. */
     @Modifying(flushAutomatically = true)
@@ -85,21 +90,23 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
         @Param("invitedBy") invitedBy: UUID,
     ): Int
 
-    /** Records that [userId] repeated someone else's pending invite, so they see it too. */
+    /** Shows a pending invite to [userId] too, because they repeated it or used to be its sender. */
     @Modifying(flushAutomatically = true)
     @Query(
-        value = "INSERT INTO checklist_invitation_repeats (invitation_id, user_id) " +
-            "SELECT id, :userId FROM checklist_invitations " +
-            "WHERE checklist_id = :checklistId AND invitee_email = :email AND status = 'PENDING' " +
-            "AND invited_by IS DISTINCT FROM :userId " +
+        value = "INSERT INTO checklist_invitation_repeats (invitation_id, user_id) VALUES (:id, :userId) " +
             "ON CONFLICT DO NOTHING",
         nativeQuery = true,
     )
-    fun recordRepeat(
-        @Param("checklistId") checklistId: UUID,
-        @Param("email") email: String,
-        @Param("userId") userId: UUID,
-    ): Int
+    fun recordRepeat(@Param("id") id: UUID, @Param("userId") userId: UUID): Int
+
+    /** Gives an invite locked with [lockPending] a new role and sender, and another 30 days. */
+    @Modifying(flushAutomatically = true)
+    @Query(
+        value = "UPDATE checklist_invitations " +
+            "SET role = :role, invited_by = :invitedBy, expires_at = now() + interval '30 days' WHERE id = :id",
+        nativeQuery = true,
+    )
+    fun changeRole(@Param("id") id: UUID, @Param("role") role: String, @Param("invitedBy") invitedBy: UUID): Int
 
     /** Returns 0 if it was answered, revoked or expired since it was read. */
     @Modifying(flushAutomatically = true)
@@ -119,4 +126,11 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
         nativeQuery = true,
     )
     fun revokePendingFor(@Param("checklistId") checklistId: UUID, @Param("userId") userId: UUID): Int
+}
+
+/** One pending invite as [ChecklistInvitationRepository.lockPending] read it. */
+interface LockedInvitation {
+    val id: UUID
+    val role: String
+    val invitedBy: UUID?
 }

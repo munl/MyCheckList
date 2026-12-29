@@ -11,6 +11,7 @@ import com.mychecklist.support.superAdmin
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -43,8 +44,12 @@ import kotlin.test.assertTrue
  *  - inviting a super admin's email looks like any other invite: saved and shown as pending
  *  - inviting an active member: 409 for the owner and super admins, who can see members' emails
  *    anyway; for an editor it looks like any other invite, so they can't find out whose email it is
- *  - a repeat of a pending invite adds no second one (204), but an editor who repeats someone
+ *  - a repeat of a pending invite adds no second one (204). An editor who repeats someone
  *    else's then sees that invite in their list, so theirs doesn't look like it failed
+ *  - the owner (or a super admin) repeating it with another role changes that invite: new role,
+ *    another 30 days, and they become its sender, so an editor can't revoke it any more. An
+ *    editor's repeat never changes the role (agreed in the PR #44 review)
+ *  - a repeat while that invite is being revoked is saved as a new invite, not lost
  *  - an expired invite is replaced by a new one
  *  - at most 50 pending invites per list (409)
  *  - `GET .../invitations`: the owner and super admins see all pending invites, editors the ones they
@@ -345,18 +350,80 @@ class SendAndRevokeInvitationsTest @Autowired constructor(
     // --- repeats, expiry and the limit --------------------------------------
 
     @Test
-    fun `a repeat invite is ignored, even with another role or from someone else`() {
+    fun `a repeat with the same role, or from an editor, doesn't change the invite`() {
         val owner = signedIn("owner")
         val id = checklists.createList(owner)
         val editor = member(id, "editor", MemberRole.EDITOR)
         val email = newEmail()
-        invited(id, owner, email, "VIEWER")
+        invited(id, owner, email, "EDITOR")
         val before = rows(id, email)
 
         invite(id, owner, email, "EDITOR").andExpect { status { isNoContent() } }
         invite(id, editor, email, "VIEWER").andExpect { status { isNoContent() } }
 
         assertEquals(before, rows(id, email))
+    }
+
+    @ParameterizedTest
+    @CsvSource("VIEWER, EDITOR", "EDITOR, VIEWER")
+    fun `the owner inviting again with another role changes the same invite, for another 30 days`(from: String, to: String) {
+        val owner = signedIn("owner")
+        val id = checklists.createList(owner)
+        val email = newEmail()
+        val invitation = invited(id, owner, email, from)
+        jdbc.update("UPDATE checklist_invitations SET expires_at = now() + interval '1 day' WHERE id = ?", invitation)
+
+        invite(id, owner, email, to).andExpect {
+            status { isNoContent() }
+            content { string("") }
+        }
+
+        val row = rows(id, email).single()
+        assertEquals(invitation, row["id"])
+        assertEquals("PENDING", row["status"])
+        assertEquals(to, row["role"])
+        val restarted = jdbc.queryForObject(
+            "SELECT expires_at > now() + interval '29 days' FROM checklist_invitations WHERE id = ?",
+            Boolean::class.java, invitation,
+        )!!
+        assertTrue(restarted, "the 30 days start again")
+        assertTrue(auditRowsFor(id).isEmpty())
+    }
+
+    @Test
+    fun `when the owner upgrades an editor's invite, the editor still sees it but can't revoke or downgrade it`() {
+        val owner = signedIn("Olive")
+        val id = checklists.createList(owner)
+        val editor = member(id, "editor", MemberRole.EDITOR)
+        val email = newEmail()
+        val invitation = invited(id, editor, email, "VIEWER")
+
+        invite(id, owner, email, "EDITOR").andExpect { status { isNoContent() } }
+        invite(id, editor, email, "VIEWER").andExpect { status { isNoContent() } }
+
+        invitations(id, editor).andExpect {
+            jsonPath("$.length()") { value(1) }
+            jsonPath("$[0].id") { value(invitation.toString()) }
+            jsonPath("$[0].role") { value("EDITOR") }
+            jsonPath("$[0].invitedByName") { value("Olive") }
+        }
+        revoke(id, editor, invitation).andExpect { status { isForbidden() } }
+        assertEquals("PENDING", statusOf(invitation))
+        revoke(id, owner, invitation).andExpect { status { isNoContent() } }
+    }
+
+    @Test
+    fun `a super admin changing an invite's role is audited`() {
+        val owner = signedIn("owner")
+        val id = checklists.createList(owner)
+        val email = newEmail()
+        val invitation = invited(id, owner, email, "VIEWER")
+
+        invite(id, superAdmin, email, "EDITOR").andExpect { status { isNoContent() } }
+
+        val entry = auditRowsFor(id).single()
+        assertEquals("CHANGE_INVITATION_ROLE", entry.action)
+        assertEquals("invitationId=$invitation, from=VIEWER, to=EDITOR", entry.details)
     }
 
     @Test
@@ -633,7 +700,7 @@ class SendAndRevokeInvitationsTest @Autowired constructor(
         val email = newEmail()
 
         val invitation = invited(id, superAdmin, email, "EDITOR")
-        invite(id, superAdmin, email).andExpect { status { isNoContent() } } // a repeat: not audited
+        invite(id, superAdmin, email, "EDITOR").andExpect { status { isNoContent() } } // a repeat: not audited
         revoke(id, superAdmin, invitation).andExpect { status { isNoContent() } }
 
         val entries = auditRowsFor(id).associateBy { it.action }
@@ -714,5 +781,29 @@ class SendAndRevokeInvitationsTest @Autowired constructor(
 
         assertEquals(1, rows(id, email).size)
         assertFalse(output.all.contains(email), "the invited email must never be logged")
+    }
+
+    @ParameterizedTest
+    @CsvSource("true, VIEWER", "true, EDITOR", "false, VIEWER")
+    fun `an invite sent while the same one is being revoked is saved as a new one, not lost`(byOwner: Boolean, role: String) {
+        val owner = signedIn("owner")
+        val id = checklists.createList(owner)
+        val sender = if (byOwner) owner else member(id, "editor", MemberRole.EDITOR)
+        val email = newEmail()
+        val old = invited(id, owner, email, "VIEWER")
+
+        whileAnotherRequestRuns({ other ->
+            other.prepareStatement("UPDATE checklist_invitations SET status = 'REVOKED', responded_at = now() WHERE id = ?").use {
+                it.setObject(1, old); it.executeUpdate()
+            }
+        }) {
+            invite(id, sender, email, role)
+        }.andExpect { status { isNoContent() } }
+
+        assertEquals("REVOKED", statusOf(old))
+        val new = rows(id, email).single { it["status"] == "PENDING" }
+        assertEquals(role, new["role"])
+        assertEquals(checklists.userId(sender), new["invited_by"])
+        assertEquals(listOf(email), listedEmails(id, sender))
     }
 }

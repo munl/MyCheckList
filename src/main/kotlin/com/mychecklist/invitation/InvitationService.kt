@@ -11,6 +11,7 @@ import com.mychecklist.common.error.ForbiddenException
 import com.mychecklist.common.error.NotFoundException
 import com.mychecklist.invitation.api.InvitationResponse
 import com.mychecklist.invitation.data.ChecklistInvitationRepository
+import com.mychecklist.invitation.data.LockedInvitation
 import com.mychecklist.invitation.domain.ChecklistInvitation
 import com.mychecklist.user.data.UserRepository
 import com.mychecklist.user.domain.User
@@ -32,7 +33,7 @@ class InvitationService(
      *  - a super admin's email is saved like any other (their inbox just won't show it)
      *  - an active member's email is a 409 for the owner and super admins, who see members'
      *    emails anyway, but is saved like any other for an editor, who doesn't
-     * An invite that's already pending stays as it is; an editor who repeats it then sees it too.
+     * If there's already a pending invite, no second one is saved: see [sendAgain].
      * Never log the email.
      */
     @Transactional
@@ -45,8 +46,15 @@ class InvitationService(
         val invitee = email.lowercase()
         if (seesAll && isActiveMember(checklistId, invitee)) throw ConflictException("They're already a member")
 
-        if (!invitations.hasPending(checklistId, invitee)) {
-            // Two invites at once can go one or two over the limit. That does no harm, so no lock.
+        // Normally one pass. Another is needed only if someone sends or revokes the same invite
+        // at this moment, so this never treats an invite that's just gone as still pending.
+        repeat(MAX_ATTEMPTS) {
+            val pending = invitations.lockPending(checklistId, invitee)
+            if (pending != null) {
+                sendAgain(granted, user, pending, role)
+                return
+            }
+            // Two invites at once can go one or two over the limit: accepted (2026-12-29).
             if (invitations.countPending(checklistId) >= MAX_PENDING_INVITATIONS) {
                 throw ConflictException("This list has too many pending invitations")
             }
@@ -56,9 +64,26 @@ class InvitationService(
                 access.auditIfAdmin(granted, user, "INVITE_MEMBER", "invitationId=$id, role=$role")
                 return
             }
-            // Someone else sent the same invite at this moment: ours is a repeat after all.
         }
-        invitations.recordRepeat(checklistId, invitee, user.id!!)
+        throw ConflictException("This invitation is being changed by someone else. Try again.")
+    }
+
+    /**
+     * Someone invited an email whose invite is still [pending] (and locked). The owner and super
+     * admins can change its role this way: they become its sender, so an editor who sent it can
+     * still see it but not revoke it. An editor's repeat never changes the invite.
+     */
+    private fun sendAgain(granted: ChecklistAccess, user: User, pending: LockedInvitation, role: MemberRole) {
+        val userId = user.id!!
+        if (granted.seesAllInvitations && pending.role != role.name) {
+            pending.invitedBy?.takeIf { it != userId }?.let { invitations.recordRepeat(pending.id, it) }
+            invitations.changeRole(pending.id, role.name, userId)
+            access.auditIfAdmin(
+                granted, user, "CHANGE_INVITATION_ROLE", "invitationId=${pending.id}, from=${pending.role}, to=$role",
+            )
+        } else if (pending.invitedBy != userId) {
+            invitations.recordRepeat(pending.id, userId)
+        }
     }
 
     /** Pending invitations, newest first. Editors see only the ones they sent or repeated. */
@@ -114,6 +139,7 @@ class InvitationService(
 
     companion object {
         const val MAX_PENDING_INVITATIONS = 50
+        private const val MAX_ATTEMPTS = 3
         private const val INVITATION_NOT_FOUND = "Invitation not found"
     }
 }
