@@ -6,7 +6,7 @@ The backend for a shared checklist app. Users sign in with Google through Fireba
 
 **Progress, decisions and next steps:** [docs/PROGRESS.md](docs/PROGRESS.md)
 
-**Status:** Firebase auth, the permission layer, the checklists API and the members API are done: removed members lose access and rejoin with their stars and streaks, members can be listed, the owner can change a member's role, remove a member or transfer ownership, and members can leave a list (their assignments and pending reward requests are cleaned up). The schema includes repeating lists, stars, streaks and rewards; their APIs come after invitations. Owners and editors can send, list and revoke invitations; the inbox (accept and decline) is next.
+**Status:** Firebase auth, the permission layer, the checklists API and the members API are done: removed members lose access and rejoin with their stars and streaks, members can be listed, the owner can change a member's role, remove a member or transfer ownership, and members can leave a list (their assignments and pending reward requests are cleaned up). The schema includes repeating lists, stars, streaks and rewards; their APIs come after invitations. Owners and editors can send, list and revoke invitations, and invited people accept or decline them from their inbox.
 
 ---
 
@@ -136,6 +136,9 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/admin/users   #
 |---|---|---|
 | `GET /actuator/health` | public | Kubernetes probes use `/liveness` and `/readiness` |
 | `GET /api/me` | any user | Creates your user row on first call |
+| `GET /api/me/invitations` | any user | Your invite inbox, newest first: `checklistTitle`, `invitedByName` (null if a super admin sent it), `role`, `createdAt`, `expiresAt`. Always empty for super admins |
+| `POST /api/me/invitations/{invitationId}/accept` | the invited person | Joins the list and returns it. Safe to repeat while you're a member. 404 if the invite isn't yours or isn't pending, 409 on an archived list |
+| `POST /api/me/invitations/{invitationId}/decline` | the invited person | 204, archived lists too. Safe to repeat |
 | `GET /api/admin/users` | super admin | |
 | `POST /api/checklists` | any user except super admins (403) | Creates a list; you become OWNER. Body: `title`, `description?`, `timeZone?` (IANA, e.g. `America/Vancouver`; default `UTC`) |
 | `GET /api/checklists[?archived=true]` | any user | Lists you're a member of |
@@ -151,6 +154,8 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/admin/users   #
 | `POST /api/checklists/{id}/invitations` | editor+ | `email`, `role`: `EDITOR` (only the owner can) or `VIEWER`. Always 204 with no body. If they already have a pending invite, the owner can change its role this way; an editor's repeat changes nothing. 409 at 50 pending invites, or (owner only) if they're already a member |
 | `GET /api/checklists/{id}/invitations` | editor+ | Newest first. The owner sees every pending invite. Editors see only the ones they sent or repeated, and for 30 days the ones someone else revoked (`status`, `revokedByName`, `revokedByRole`). Super admins are never named |
 | `DELETE /api/checklists/{id}/invitations/{invitationId}` | editor+ | Revokes a pending invite (204). Editors can revoke only the ones they sent (403) |
+
+Every request needs an account whose email Firebase has **verified**; otherwise it gets 403 "Verify your email before logging in".
 
 Errors come back as [RFC 7807](https://www.rfc-editor.org/rfc/rfc7807) JSON (`status`, `title`, `detail`). If you aren't a member of a list, you get **404**, the same as for a list that doesn't exist. If your role is too low, you get **403**.
 
@@ -172,8 +177,8 @@ src/main/kotlin/com/mychecklist/
 │   └── data/        ChecklistRepository, ChecklistMemberRepository
 ├── member/          MemberService (list, add or restore, change role, remove, leave); uses checklist/'s member entity
 │   └── api/         MemberController, MemberDtos
-├── invitation/      InvitationService (send, list, revoke)
-│   ├── api/         InvitationController, InvitationDtos
+├── invitation/      InvitationService (send, list, revoke; inbox, accept, decline)
+│   ├── api/         InvitationController, InboxController, InvitationDtos
 │   ├── domain/      ChecklistInvitation, InvitationStatus
 │   └── data/        ChecklistInvitationRepository
 ├── item/            domain/ ChecklistItem, ItemAssignee (the template) · data/
