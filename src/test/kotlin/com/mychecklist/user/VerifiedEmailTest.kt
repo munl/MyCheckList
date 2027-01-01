@@ -3,7 +3,6 @@ package com.mychecklist.user
 import com.mychecklist.support.SUPER_ADMIN_EMAIL
 import com.mychecklist.support.TestcontainersConfig
 import com.mychecklist.support.signedIn
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
@@ -27,7 +26,6 @@ import kotlin.test.assertEquals
  * Otherwise someone could sign up with another person's address, take their invites, and block
  * them from signing in (emails are unique).
  */
-@Disabled("Waiting on #41")
 @SpringBootTest(properties = ["app.super-admin-emails=$SUPER_ADMIN_EMAIL"])
 @AutoConfigureMockMvc
 @Import(TestcontainersConfig::class)

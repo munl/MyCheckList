@@ -2,19 +2,26 @@ package com.mychecklist.invitation
 
 import com.mychecklist.checklist.ChecklistAccess
 import com.mychecklist.checklist.ChecklistAccessService
+import com.mychecklist.checklist.ChecklistService
 import com.mychecklist.checklist.ListLock
+import com.mychecklist.checklist.api.ChecklistResponse
 import com.mychecklist.checklist.data.ChecklistMemberRepository
+import com.mychecklist.checklist.data.ChecklistRepository
 import com.mychecklist.checklist.domain.ChecklistMemberId
 import com.mychecklist.checklist.domain.MemberRole
 import com.mychecklist.common.error.BadRequestException
 import com.mychecklist.common.error.ConflictException
 import com.mychecklist.common.error.ForbiddenException
 import com.mychecklist.common.error.NotFoundException
+import com.mychecklist.invitation.api.InboxInvitationResponse
 import com.mychecklist.invitation.api.InvitationResponse
 import com.mychecklist.invitation.data.ChecklistInvitationRepository
 import com.mychecklist.invitation.data.LockedInvitation
 import com.mychecklist.invitation.domain.ChecklistInvitation
+import com.mychecklist.invitation.domain.InvitationStatus
+import com.mychecklist.member.MemberService
 import com.mychecklist.user.data.UserRepository
+import com.mychecklist.user.domain.SUPER_ADMINS_NOT_ON_LISTS
 import com.mychecklist.user.domain.User
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -26,6 +33,9 @@ class InvitationService(
     private val members: ChecklistMemberRepository,
     private val users: UserRepository,
     private val access: ChecklistAccessService,
+    private val checklists: ChecklistRepository,
+    private val checklistService: ChecklistService,
+    private val memberService: MemberService,
 ) {
 
     /**
@@ -134,6 +144,77 @@ class InvitationService(
         }
         invitations.revoke(invitationId, user.id!!, granted.role?.name)
         access.auditIfAdmin(granted, user, "REVOKE_INVITATION", "invitationId=$invitationId, role=${invitation.role}")
+    }
+
+    // --- the invited person's side -------------------------------------------
+    // These don't use requireAccess: the caller usually isn't on the list. What lets them in is
+    // that the invite is to their email, which Firebase has verified (UserService.syncFromToken).
+
+    /** Pending invitations to the caller, newest first. Always empty for a super admin. */
+    @Transactional(readOnly = true)
+    fun inbox(user: User): List<InboxInvitationResponse> {
+        if (user.isSuperAdmin) return emptyList()
+        val shown = invitations.findInbox(user.email, user.id!!)
+        val lists = checklists.findAllById(shown.map { it.checklistId }.distinct()).associateBy { it.id!! }
+        // No role means a super admin sent it: name nobody, as in [list].
+        val senders = users.findAllById(shown.filter { it.invitedByRole != null }.mapNotNull { it.invitedBy }.distinct())
+            .associateBy { it.id!! }
+        return shown.mapNotNull {
+            InboxInvitationResponse(
+                id = it.id!!,
+                checklistTitle = lists[it.checklistId]?.title ?: return@mapNotNull null, // deleted just now
+                invitedByName = if (it.invitedByRole == null) null else senders[it.invitedBy]?.displayName,
+                role = it.role,
+                createdAt = it.createdAt,
+                expiresAt = it.expiresAt,
+            )
+        }
+    }
+
+    /**
+     * Joins the list with the invited role (or brings a removed member back) and returns it. 404
+     * unless the invite is to the caller and pending; 409 on an archived list; 403 for a super
+     * admin. Accepting again returns the list again, while they're still a member.
+     *
+     * Locks in the "Lock order" of PROGRESS.md: the list, their member row (if any), the invite.
+     */
+    @Transactional
+    fun accept(user: User, invitationId: UUID): ChecklistResponse {
+        if (user.isSuperAdmin) throw ForbiddenException(SUPER_ADMINS_NOT_ON_LISTS)
+        val userId = user.id!!
+        val notFound = NotFoundException(INVITATION_NOT_FOUND)
+        val checklistId = invitations.findChecklistId(invitationId, user.email) ?: throw notFound
+        checklists.lockToKeep(checklistId) ?: throw notFound
+        members.lockMembers(checklistId, listOf(userId))
+        val invitation = invitations.lockPendingById(invitationId)
+        // Read after the locks, so an accept that was running at the same moment counts.
+        val onTheList = members.findByIdAndRemovedAtIsNull(ChecklistMemberId(checklistId, userId)) != null
+
+        if (invitation == null) {
+            val acceptedBefore = invitations.findStatus(invitationId) == InvitationStatus.ACCEPTED.name
+            if (!acceptedBefore || !onTheList) throw notFound
+        } else {
+            // Pending, but they're already on the list: it isn't in their inbox either.
+            if (onTheList) throw notFound
+            memberService.addOrRestore(checklistId, userId, MemberRole.valueOf(invitation.role))
+            check(invitations.markAccepted(invitationId, userId) == 1) { "the locked invitation didn't change" }
+        }
+        return checklistService.get(user, checklistId)
+    }
+
+    /**
+     * Turns the invite down, on an archived list too. 404 unless it's to the caller and pending;
+     * 403 for a super admin. Declining again changes nothing.
+     */
+    @Transactional
+    fun decline(user: User, invitationId: UUID) {
+        if (user.isSuperAdmin) throw ForbiddenException(SUPER_ADMINS_NOT_ON_LISTS)
+        invitations.findChecklistId(invitationId, user.email) ?: throw NotFoundException(INVITATION_NOT_FOUND)
+        if (invitations.decline(invitationId, user.id!!) == 0 &&
+            invitations.findStatus(invitationId) != InvitationStatus.DECLINED.name
+        ) {
+            throw NotFoundException(INVITATION_NOT_FOUND)
+        }
     }
 
     /** At most about [MAX_PENDING_INVITATIONS] rows. */

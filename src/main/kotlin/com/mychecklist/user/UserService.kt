@@ -36,14 +36,18 @@ class UserService(
 
     /**
      * Turns a verified Firebase token into our own User row: creates it on first
-     * sign-in, and keeps name/photo/role in sync on later requests.
+     * sign-in, and keeps name/photo/role in sync on later requests. Every request goes through
+     * here, so an email Firebase hasn't verified gets a 403 before anything is saved: otherwise
+     * someone could take another person's address, and the invites sent to it (#41).
      */
     @Transactional
     fun syncFromToken(jwt: Jwt): User {
         val uid = jwt.subject
         val email = jwt.getClaimAsString("email")?.trim()?.lowercase()
             ?: throw ForbiddenException("Account has no email address")
-        val emailVerified = jwt.getClaimAsBoolean("email_verified") == true
+        if (jwt.getClaimAsBoolean("email_verified") != true) {
+            throw ForbiddenException("Verify your email before logging in")
+        }
 
         users.insertIfAbsent(UUID.randomUUID(), uid, email)
         val user = users.findByFirebaseUid(uid)
@@ -52,8 +56,7 @@ class UserService(
         user.email = email
         jwt.getClaimAsString("name")?.let { user.displayName = it }
         jwt.getClaimAsString("picture")?.let { user.photoUrl = it }
-        // Only trust the email for admin purposes if Firebase has verified it.
-        val listedAsAdmin = emailVerified && email in props.superAdminEmailSet
+        val listedAsAdmin = email in props.superAdminEmailSet
         user.platformRole =
             if (listedAsAdmin && !stillOnAList(user)) PlatformRole.SUPER_ADMIN
             else PlatformRole.USER

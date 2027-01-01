@@ -1,7 +1,6 @@
 package com.mychecklist.invitation.data
 
 import com.mychecklist.invitation.domain.ChecklistInvitation
-import com.mychecklist.invitation.domain.InvitationStatus
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
@@ -13,11 +12,30 @@ import java.util.UUID
  * PENDING and not expired, by the database's clock (which also sets both dates).
  */
 interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUID> {
-    /** The invite inbox. */
-    fun findByInviteeEmailAndStatusOrderByCreatedAtDesc(
-        inviteeEmail: String,
-        status: InvitationStatus,
-    ): List<ChecklistInvitation>
+    /**
+     * The invite inbox: pending invites to [email], newest first, except for lists [userId] is
+     * already on (an editor can send those without knowing).
+     */
+    @Query(
+        value = "SELECT i.* FROM checklist_invitations i " +
+            "WHERE i.invitee_email = :email AND i.status = 'PENDING' AND i.expires_at > now() " +
+            "AND NOT EXISTS (SELECT 1 FROM checklist_members m " +
+            "  WHERE m.checklist_id = i.checklist_id AND m.user_id = :userId AND m.removed_at IS NULL) " +
+            "ORDER BY i.created_at DESC, i.id",
+        nativeQuery = true,
+    )
+    fun findInbox(@Param("email") email: String, @Param("userId") userId: UUID): List<ChecklistInvitation>
+
+    /** The list an invite to [email] is for, whatever the invite's status. Null if it isn't theirs. */
+    @Query(
+        value = "SELECT checklist_id FROM checklist_invitations WHERE id = :id AND invitee_email = :email",
+        nativeQuery = true,
+    )
+    fun findChecklistId(@Param("id") id: UUID, @Param("email") email: String): UUID?
+
+    /** An invite's status right now, read straight from the database. */
+    @Query(value = "SELECT status FROM checklist_invitations WHERE id = :id", nativeQuery = true)
+    fun findStatus(@Param("id") id: UUID): String?
 
     /** Every pending invite to a list, newest first. */
     @Query(
@@ -155,6 +173,26 @@ interface ChecklistInvitationRepository : JpaRepository<ChecklistInvitation, UUI
         nativeQuery = true,
     )
     fun revoke(@Param("id") id: UUID, @Param("revokedBy") revokedBy: UUID, @Param("role") role: String?): Int
+
+    /** Marks an invite locked with [lockPendingById] accepted by [userId]. */
+    @Modifying(flushAutomatically = true)
+    @Query(
+        value = "UPDATE checklist_invitations SET status = 'ACCEPTED', responded_at = now(), invitee_user_id = :userId " +
+            "WHERE id = :id AND status = 'PENDING' AND expires_at > now()",
+        nativeQuery = true,
+    )
+    fun markAccepted(@Param("id") id: UUID, @Param("userId") userId: UUID): Int
+
+    /** Declines an invite, or returns 0 if it isn't pending, or [userId] is already on the list. */
+    @Modifying(flushAutomatically = true)
+    @Query(
+        value = "UPDATE checklist_invitations i SET status = 'DECLINED', responded_at = now() " +
+            "WHERE i.id = :id AND i.status = 'PENDING' AND i.expires_at > now() " +
+            "AND NOT EXISTS (SELECT 1 FROM checklist_members m " +
+            "  WHERE m.checklist_id = i.checklist_id AND m.user_id = :userId AND m.removed_at IS NULL)",
+        nativeQuery = true,
+    )
+    fun decline(@Param("id") id: UUID, @Param("userId") userId: UUID): Int
 
     /**
      * Revokes any pending invite to [userId]'s email for one list, when they leave or are removed.

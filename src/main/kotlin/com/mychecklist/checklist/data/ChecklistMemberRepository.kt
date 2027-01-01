@@ -28,6 +28,23 @@ interface ChecklistMemberRepository : JpaRepository<ChecklistMember, ChecklistMe
     fun countByIdUserIdAndRoleAndRemovedAtIsNull(userId: UUID, role: MemberRole): Long
 
     /**
+     * Adds a new member row, or returns 0 if they already have one (active or removed). Waits for
+     * another request that's adding the same person, so two at once can't fail (#17).
+     * Use `MemberService.addOrRestore`, not this directly.
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(
+        value = "INSERT INTO checklist_members (checklist_id, user_id, role) " +
+            "VALUES (:checklistId, :userId, :role) ON CONFLICT DO NOTHING",
+        nativeQuery = true,
+    )
+    fun insertIfAbsent(
+        @Param("checklistId") checklistId: UUID,
+        @Param("userId") userId: UUID,
+        @Param("role") role: String,
+    ): Int
+
+    /**
      * Brings a removed member back with [role] and a new join date; stars and streaks stay.
      * `joined_at` isn't updatable through the entity, so this is the only place that changes it.
      * Does nothing if the row isn't removed. Use `MemberService.addOrRestore`, not this directly.

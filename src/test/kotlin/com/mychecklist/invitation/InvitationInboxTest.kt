@@ -9,7 +9,6 @@ import com.mychecklist.support.TestChecklists
 import com.mychecklist.support.TestcontainersConfig
 import com.mychecklist.support.signedIn
 import com.mychecklist.support.superAdmin
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
@@ -52,7 +51,6 @@ import kotlin.test.assertNotNull
  *  - at the same moment: two accepts join once (#17); an accept and a revoke: only one takes effect
  * That a verified email is needed is in VerifiedEmailTest.
  */
-@Disabled("Waiting on #41")
 @SpringBootTest(properties = ["app.super-admin-emails=$SUPER_ADMIN_EMAIL"])
 @AutoConfigureMockMvc
 @Import(TestcontainersConfig::class, TestChecklists::class, OverlappingRequests::class)
