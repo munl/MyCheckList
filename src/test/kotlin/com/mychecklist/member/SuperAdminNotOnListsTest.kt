@@ -11,8 +11,6 @@ import com.mychecklist.support.TestClock
 import com.mychecklist.support.TestcontainersConfig
 import com.mychecklist.support.signedIn
 import com.mychecklist.support.superAdmin
-import com.mychecklist.user.UserService
-import com.mychecklist.user.domain.PlatformRole
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.beans.factory.annotation.Autowired
@@ -26,7 +24,6 @@ import org.springframework.context.annotation.Import
 import org.springframework.context.annotation.Primary
 import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
-import org.springframework.security.oauth2.jwt.Jwt
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.post
@@ -64,7 +61,6 @@ class SuperAdminNotOnListsTest @Autowired constructor(
     private val checklists: TestChecklists,
     private val memberService: MemberService,
     private val members: ChecklistMemberRepository,
-    private val userService: UserService,
     private val jdbc: JdbcTemplate,
     private val clock: TestClock,
 ) {
@@ -77,19 +73,6 @@ class SuperAdminNotOnListsTest @Autowired constructor(
     }
 
     private fun admin(email: String): RequestPostProcessor = signedIn("admin", email = email, uid = "uid-$email")
-
-    /**
-     * Makes the account behind [email] a plain USER on a list, as if they joined before their
-     * email went into the setting: an unverified sign-in never counts for super admin.
-     */
-    private fun memberBeforePromotion(email: String, listId: UUID): UUID {
-        val unverified = Jwt.withTokenValue("test").header("alg", "none")
-            .subject("uid-$email").claim("email", email).claim("email_verified", false).build()
-        val user = userService.syncFromToken(unverified)
-        assertEquals(PlatformRole.USER, user.platformRole)
-        memberService.addOrRestore(listId, user.id!!, MemberRole.EDITOR)
-        return user.id!!
-    }
 
     private fun platformRole(who: RequestPostProcessor): String =
         mvc.get("/api/me") { with(who) }.andExpect { status { isOk() } }
@@ -137,7 +120,7 @@ class SuperAdminNotOnListsTest @Autowired constructor(
     @Test
     fun `a super admin's old removed row isn't restored`() {
         val id = checklists.createList(signedIn("owner"))
-        val formerId = memberBeforePromotion(FORMER_EMAIL, id)
+        val formerId = checklists.addMemberBeforePromotion(id, FORMER_EMAIL)
         markRemoved(id, formerId)
         assertEquals("SUPER_ADMIN", platformRole(admin(FORMER_EMAIL)))
 
@@ -151,7 +134,7 @@ class SuperAdminNotOnListsTest @Autowired constructor(
     @Test
     fun `someone still on a list stays USER, with a masked warning`(output: CapturedOutput) {
         val id = checklists.createList(signedIn("owner"))
-        memberBeforePromotion(PENDING_EMAIL, id)
+        checklists.addMemberBeforePromotion(id, PENDING_EMAIL)
 
         assertEquals("USER", platformRole(admin(PENDING_EMAIL)))
 
@@ -163,7 +146,7 @@ class SuperAdminNotOnListsTest @Autowired constructor(
     fun `someone waiting to become a super admin can still create and join lists`() {
         val pending = admin(PENDING_JOINS_EMAIL)
         val first = checklists.createList(signedIn("owner"))
-        val pendingId = memberBeforePromotion(PENDING_JOINS_EMAIL, first)
+        val pendingId = checklists.addMemberBeforePromotion(first, PENDING_JOINS_EMAIL)
         assertEquals("USER", platformRole(pending))
 
         checklists.createList(pending, title = "Their own list")
@@ -176,7 +159,7 @@ class SuperAdminNotOnListsTest @Autowired constructor(
     @Test
     fun `once they're on no list, the next sign-in makes them super admin`() {
         val id = checklists.createList(signedIn("owner"))
-        val leftId = memberBeforePromotion(LEFT_EMAIL, id)
+        val leftId = checklists.addMemberBeforePromotion(id, LEFT_EMAIL)
         assertEquals("USER", platformRole(admin(LEFT_EMAIL)))
 
         markRemoved(id, leftId) // only a removed row is left
@@ -187,7 +170,7 @@ class SuperAdminNotOnListsTest @Autowired constructor(
     @Test
     fun `the warning is logged at most once a day per person`(output: CapturedOutput) {
         val id = checklists.createList(signedIn("owner"))
-        memberBeforePromotion(REPEAT_EMAIL, id)
+        checklists.addMemberBeforePromotion(id, REPEAT_EMAIL)
         val repeat = admin(REPEAT_EMAIL)
         fun warnings() = output.out.split("r***@admins.test").size - 1
 

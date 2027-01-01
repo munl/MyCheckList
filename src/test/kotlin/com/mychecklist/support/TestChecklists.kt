@@ -50,6 +50,18 @@ class TestChecklists(
     }
 
     /**
+     * Saves the account behind [email] as a plain USER and adds it to a list as an editor, as if
+     * they joined before their email went into the super admin setting. SQL, because signing in
+     * now would make them a super admin. Their token needs the uid "uid-[email]".
+     */
+    fun addMemberBeforePromotion(listId: UUID, email: String): UUID {
+        jdbc.update("INSERT INTO users (firebase_uid, email) VALUES (?, ?) ON CONFLICT DO NOTHING", "uid-$email", email)
+        val id = users.findByEmail(email)!!.id!!
+        memberService.addOrRestore(listId, id, MemberRole.EDITOR)
+        return id
+    }
+
+    /**
      * Inserts an OWNER row with SQL, for tests that need a second owner row. The app never
      * adds owners this way: they come from creating a list or a transfer.
      */

@@ -9,16 +9,13 @@ import com.mychecklist.support.TestChecklists
 import com.mychecklist.support.TestcontainersConfig
 import com.mychecklist.support.signedIn
 import com.mychecklist.support.superAdmin
-import com.mychecklist.user.UserService
 import com.mychecklist.user.data.UserRepository
-import com.mychecklist.user.domain.PlatformRole
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.JdbcTemplate
-import org.springframework.security.oauth2.jwt.Jwt
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.delete
 import org.springframework.test.web.servlet.get
@@ -66,7 +63,6 @@ class RemoveAndLeaveTest @Autowired constructor(
     private val jdbc: JdbcTemplate,
     private val auditLog: AdminAuditLogRepository,
     private val memberService: MemberService,
-    private val userService: UserService,
     private val users: UserRepository,
     private val dataSource: DataSource,
 ) {
@@ -657,18 +653,6 @@ class RemoveAndLeaveTest @Autowired constructor(
 
     private fun admin(email: String): RequestPostProcessor = signedIn("admin", email = email, uid = "uid-$email")
 
-    /**
-     * Makes the account behind [email] a plain USER on a list, as if they joined before their
-     * email went into the setting: an unverified sign-in never counts for super admin.
-     */
-    private fun memberBeforePromotion(email: String, listId: UUID) {
-        val unverified = Jwt.withTokenValue("test").header("alg", "none")
-            .subject("uid-$email").claim("email", email).claim("email_verified", false).build()
-        val user = userService.syncFromToken(unverified)
-        assertEquals(PlatformRole.USER, user.platformRole)
-        memberService.addOrRestore(listId, user.id!!, MemberRole.EDITOR)
-    }
-
     private fun platformRole(who: RequestPostProcessor): String =
         mvc.get("/api/me") { with(who) }.andExpect { status { isOk() } }
             .andReturn().response.contentAsString
@@ -677,7 +661,7 @@ class RemoveAndLeaveTest @Autowired constructor(
     @Test
     fun `someone in the super admin setting who leaves their last list is SUPER_ADMIN on their next request`() {
         val id = checklists.createList(signedIn("owner"))
-        memberBeforePromotion(LEAVES_LAST_EMAIL, id)
+        checklists.addMemberBeforePromotion(id, LEAVES_LAST_EMAIL)
         val pending = admin(LEAVES_LAST_EMAIL)
         assertEquals("USER", platformRole(pending))
 
@@ -690,7 +674,7 @@ class RemoveAndLeaveTest @Autowired constructor(
     fun `the same goes when their last list is archived`() {
         val owner = signedIn("owner")
         val id = checklists.createList(owner)
-        memberBeforePromotion(LEAVES_ARCHIVED_EMAIL, id)
+        checklists.addMemberBeforePromotion(id, LEAVES_ARCHIVED_EMAIL)
         archive(id, owner)
         val pending = admin(LEAVES_ARCHIVED_EMAIL)
         assertEquals("USER", platformRole(pending))
@@ -704,8 +688,8 @@ class RemoveAndLeaveTest @Autowired constructor(
     fun `leaving one list while still on another keeps them USER`() {
         val first = checklists.createList(signedIn("owner"))
         val second = checklists.createList(signedIn("other owner"))
-        memberBeforePromotion(LEAVES_ONE_OF_TWO_EMAIL, first)
-        memberBeforePromotion(LEAVES_ONE_OF_TWO_EMAIL, second)
+        checklists.addMemberBeforePromotion(first, LEAVES_ONE_OF_TWO_EMAIL)
+        checklists.addMemberBeforePromotion(second, LEAVES_ONE_OF_TWO_EMAIL)
         val pending = admin(LEAVES_ONE_OF_TWO_EMAIL)
 
         leave(first, pending).andExpect { status { isNoContent() } }
