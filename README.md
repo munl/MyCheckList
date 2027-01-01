@@ -132,6 +132,17 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/me
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/admin/users   # super admin only
 ```
 
+### Test with a real token, no app needed
+
+Use test users with an email and password, from Postman or `curl`.
+
+1. In the [Firebase console](https://console.firebase.google.com), turn on *Authentication → Sign-in method → Email/Password*, and add users under *Authentication → Users*. With Gmail, `you+owner@gmail.com` and `you+guest@gmail.com` are two users that share your inbox. Copy the **Web API key** from *Project settings*. Don't commit the key or the passwords.
+2. **Sign in:** `POST https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=<key>` with `{"email": "...", "password": "...", "returnSecureToken": true}`. The `idToken` in the answer is your bearer token, for an hour.
+3. **Verify the email**, once per user: `POST https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=<key>` with `{"requestType": "VERIFY_EMAIL", "idToken": "..."}`. Click the link in the email, then sign in again: the old token still says unverified, and gets a 403.
+4. When you're done, `docker compose down -v` deletes the local database, so V1 can still be edited (see [Data model](#data-model)).
+
+### Endpoints
+
 | Endpoint | Auth | Notes |
 |---|---|---|
 | `GET /actuator/health` | public | Kubernetes probes use `/liveness` and `/readiness` |
