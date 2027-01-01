@@ -2,6 +2,7 @@ package com.mychecklist.invitation
 
 import com.mychecklist.checklist.ChecklistAccess
 import com.mychecklist.checklist.ChecklistAccessService
+import com.mychecklist.checklist.ListLock
 import com.mychecklist.checklist.data.ChecklistMemberRepository
 import com.mychecklist.checklist.domain.ChecklistMemberId
 import com.mychecklist.checklist.domain.MemberRole
@@ -93,7 +94,7 @@ class InvitationService(
      */
     @Transactional(readOnly = true)
     fun list(user: User, checklistId: UUID): List<InvitationResponse> {
-        val granted = access.requireAccess(checklistId, user, MemberRole.EDITOR, allowArchived = true)
+        val granted = access.requireAccess(checklistId, user, MemberRole.EDITOR, allowArchived = true, lock = ListLock.NONE)
         val shown = if (granted.seesAllInvitations) invitations.findPending(checklistId)
         else invitations.findShownToEditor(checklistId, user.id!!)
         val people = users.findAllById(shown.flatMap { listOfNotNull(it.invitedBy, it.revokedBy) }.distinct())
