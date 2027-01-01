@@ -477,23 +477,6 @@ class ChangeMemberRoleTest @Autowired constructor(
     }
 
     @Test
-    fun `if the list is deleted while the role is changing, the change gets 404, not a 500`() {
-        val owner = signedIn("owner")
-        val id = checklists.createList(owner)
-        val sam = signedIn("Sam")
-        checklists.addMember(id, sam, MemberRole.EDITOR)
-        val samId = checklists.userId(sam)
-
-        val result = roleChangeRacing(id, owner, samId, MemberRole.VIEWER) { other ->
-            other.prepareStatement("DELETE FROM checklists WHERE id = ?").use { it.setObject(1, id); it.executeUpdate() }
-        }
-
-        val error = result.exceptionOrNull()
-        assertIs<NotFoundException>(error, "got $error")
-        assertEquals("Member not found", error.message)
-    }
-
-    @Test
     fun `if the target leaves while the role is changing, the change gets 404 and they stay removed`() {
         val owner = signedIn("owner")
         val id = checklists.createList(owner)

@@ -2,6 +2,7 @@ package com.mychecklist.member
 
 import com.mychecklist.checklist.ChecklistAccessService
 import com.mychecklist.checklist.ChecklistService
+import com.mychecklist.checklist.ListLock
 import com.mychecklist.checklist.data.ChecklistMemberRepository
 import com.mychecklist.checklist.data.ChecklistRepository
 import com.mychecklist.checklist.domain.ChecklistMember
@@ -125,7 +126,7 @@ class MemberService(
      */
     @Transactional
     fun leave(user: User, checklistId: UUID) {
-        access.requireAccess(checklistId, user, MemberRole.VIEWER, allowArchived = true)
+        access.requireAccess(checklistId, user, MemberRole.VIEWER, allowArchived = true, lock = ListLock.KEEP)
         val me = members.findByIdAndRemovedAtIsNull(ChecklistMemberId(checklistId, user.id!!))
             ?: throw NotFoundException("Member not found")
         markRemoved(me, ownerMessage = OWNER_CANT_LEAVE)
@@ -256,8 +257,9 @@ class MemberService(
     fun addOrRestore(checklistId: UUID, userId: UUID, role: MemberRole): ChecklistMember {
         require(role != MemberRole.OWNER) { "Owners come from creating a list or a transfer, not from joining" }
         if (users.findByIdOrNull(userId)?.isSuperAdmin == true) throw ForbiddenException(SUPER_ADMINS_NOT_ON_LISTS)
-        val checklist = checklists.findByIdOrNull(checklistId) ?: throw NotFoundException("Checklist not found")
-        if (checklist.archivedAt != null) {
+        // Locked like requireAccess does for a write, so an archive or delete can't slip in (#36).
+        val archived = checklists.lockToKeep(checklistId) ?: throw NotFoundException("Checklist not found")
+        if (archived) {
             throw ConflictException("This checklist is archived. Unarchive it to make changes.")
         }
         val id = ChecklistMemberId(checklistId, userId)

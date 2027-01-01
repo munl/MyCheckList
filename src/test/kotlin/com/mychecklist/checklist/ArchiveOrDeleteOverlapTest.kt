@@ -8,7 +8,6 @@ import com.mychecklist.support.OverlappingRequests
 import com.mychecklist.support.TestChecklists
 import com.mychecklist.support.TestcontainersConfig
 import com.mychecklist.support.signedIn
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.params.ParameterizedTest
@@ -43,7 +42,6 @@ import kotlin.test.assertFalse
  *  - ordinary changes to one list don't wait for each other
  * A new write endpoint belongs in [Write], so it's checked here too.
  */
-@Disabled("Waiting on the #36 fix")
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfig::class, TestChecklists::class, OverlappingRequests::class)

@@ -200,7 +200,7 @@ Every feature uses the same layout:
 - A feature uses another feature's *service*, not its repositories. The exception is `ChecklistAccessService`, which every feature uses for permission checks.
 - Tests follow the same folders. Shared test helpers go in `src/test/.../support/`.
 
-**Rule for new endpoints:** take `@CurrentUser user: User`. Anything that touches a checklist must call `ChecklistAccessService.requireAccess(checklistId, user, minimumRole)` first, then `auditIfAdmin(...)` after a write. Never build SQL by joining strings.
+**Rule for new endpoints:** take `@CurrentUser user: User`. Anything that touches a checklist must call `ChecklistAccessService.requireAccess(checklistId, user, minimumRole)` first, then `auditIfAdmin(...)` after a write. It also locks the list against an archive or delete at the same moment; see `ListLock` for when to choose the lock yourself, and add new writes to `ArchiveOrDeleteOverlapTest`. Never build SQL by joining strings.
 
 ## Super admin
 

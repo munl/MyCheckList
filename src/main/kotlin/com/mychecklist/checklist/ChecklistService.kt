@@ -67,7 +67,7 @@ class ChecklistService(
 
     @Transactional
     fun update(user: User, checklistId: UUID, request: UpdateChecklistRequest): ChecklistResponse {
-        val granted = access.requireAccess(checklistId, user, MemberRole.EDITOR)
+        val granted = access.requireAccess(checklistId, user, MemberRole.EDITOR, lock = ListLock.CHANGE)
         val checklist = granted.checklist
         request.title?.let {
             if (it.isBlank()) throw BadRequestException("Title can't be blank")
@@ -82,7 +82,7 @@ class ChecklistService(
 
     @Transactional
     fun archive(user: User, checklistId: UUID): ChecklistResponse {
-        val granted = access.requireAccess(checklistId, user, MemberRole.OWNER, allowArchived = true)
+        val granted = access.requireAccess(checklistId, user, MemberRole.OWNER, allowArchived = true, lock = ListLock.CHANGE)
         if (granted.checklist.archivedAt == null) {
             granted.checklist.archivedAt = Instant.now()
             checklists.saveAndFlush(granted.checklist)
@@ -93,7 +93,7 @@ class ChecklistService(
 
     @Transactional
     fun unarchive(user: User, checklistId: UUID): ChecklistResponse {
-        val granted = access.requireAccess(checklistId, user, MemberRole.OWNER, allowArchived = true)
+        val granted = access.requireAccess(checklistId, user, MemberRole.OWNER, allowArchived = true, lock = ListLock.CHANGE)
         if (granted.checklist.archivedAt != null) {
             granted.checklist.archivedAt = null
             checklists.saveAndFlush(granted.checklist)
@@ -105,7 +105,7 @@ class ChecklistService(
     /** Permanently deletes the list and everything in it (members, items, invitations). */
     @Transactional
     fun delete(user: User, checklistId: UUID, confirm: Boolean) {
-        val granted = access.requireAccess(checklistId, user, MemberRole.OWNER, allowArchived = true)
+        val granted = access.requireAccess(checklistId, user, MemberRole.OWNER, allowArchived = true, lock = ListLock.CHANGE)
         if (!confirm) throw BadRequestException("Deleting is permanent. Repeat the request with ?confirm=true")
         access.auditIfAdmin(granted, user, "DELETE_CHECKLIST", "title=${granted.checklist.title}")
         checklists.delete(granted.checklist)
