@@ -263,11 +263,13 @@ class MemberService(
             throw ConflictException("This checklist is archived. Unarchive it to make changes.")
         }
         val id = ChecklistMemberId(checklistId, userId)
-        val existing = members.findByIdOrNull(id) ?: return members.save(ChecklistMember(id, role))
-        if (existing.removedAt == null) return existing
-        members.restoreRemoved(checklistId, userId, role.name)
-        // Reload just this row (new role and join date), leaving the caller's other entities alone.
-        entityManager.refresh(existing)
-        return existing
+        // Each step does nothing if it isn't needed, so this is safe when called twice at once (#17).
+        if (members.insertIfAbsent(checklistId, userId, role.name) == 0) {
+            members.restoreRemoved(checklistId, userId, role.name)
+        }
+        val member = members.findByIdOrNull(id)!!
+        // The caller may have read this row before; reload just it, leaving their other entities alone.
+        entityManager.refresh(member)
+        return member
     }
 }

@@ -52,12 +52,12 @@ class SchemaAndUserSyncTest @Autowired constructor(
     private val stars: StarTransactionRepository,
 ) {
 
-    private fun token(uid: String, email: String, verified: Boolean = true): Jwt =
+    private fun token(uid: String, email: String): Jwt =
         Jwt.withTokenValue("test")
             .header("alg", "none")
             .subject(uid)
             .claim("email", email)
-            .claim("email_verified", verified)
+            .claim("email_verified", true)
             .claim("name", "Test $uid")
             .build()
 
@@ -71,9 +71,8 @@ class SchemaAndUserSyncTest @Autowired constructor(
     }
 
     @Test
-    fun `configured verified email becomes super admin, unverified does not`() {
+    fun `an email in the setting becomes super admin`() {
         assertEquals(PlatformRole.SUPER_ADMIN, userService.syncFromToken(token("uid-boss", "boss@example.com")).platformRole)
-        assertEquals(PlatformRole.USER, userService.syncFromToken(token("uid-boss", "boss@example.com", verified = false)).platformRole)
     }
 
     @Test

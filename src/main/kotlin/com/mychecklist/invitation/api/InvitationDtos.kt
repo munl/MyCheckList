@@ -38,3 +38,15 @@ data class InvitationResponse(
     val createdAt: Instant?,
     val expiresAt: Instant,
 )
+
+/** An invitation, as the person who was invited sees it in their inbox. */
+data class InboxInvitationResponse(
+    val id: UUID,
+    val checklistTitle: String,
+    /** Null if a super admin sent it, or Google didn't send a name. */
+    val invitedByName: String?,
+    /** The role they'll get. */
+    val role: MemberRole,
+    val createdAt: Instant?,
+    val expiresAt: Instant,
+)
